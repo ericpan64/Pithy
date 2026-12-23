@@ -128,14 +128,56 @@ metadata:
 Group changes into Added, Changed, and Fixed. Skip internal refactors.
 ```
 
-Project skills live in `.agents/skills/<name>/SKILL.md`, so they are committed
-with the repo and other agent tools can use them too. A project skill with the same
-name as a built-in (`commit-message`, `repo-overview`) overrides it.
+#### One set of skills for every tool
+
+Your skills live in one place, `~/.agents/skills/`, and every tool uses that copy.
+Codex and Antigravity read it directly. Claude Code doesn't, so Pithy adds a symlink
+for each skill in `~/.claude/skills/`.
 
 ```bash
-pithy skills list                              # built-in, project, and override skills
-pithy skills new changelog -d "Release notes"  # scaffold and open in $EDITOR
-pithy skills edit commit-message               # copies the built-in into .agents/skills/ first
+pithy skills sync                              # share every skill you have with every tool
+pithy skills sync --dry-run                    # show what that would change
+pithy skills status                            # which tool can see which skill
+
+pithy skills add vercel-labs/agent-skills      # choose, review, and share a downloaded skill
+pithy skills new changelog -d "Release notes"  # create, share, and open in $EDITOR
+pithy skills edit changelog                    # one edit, updated everywhere
+```
+
+`sync` looks in each tool's own skill directories:
+
+- A skill only one tool has is moved to `~/.agents/skills/`, with a symlink left behind.
+- An identical copy is replaced with a symlink.
+- If copies differ, it shows the diff and asks which to keep. The other goes to
+  `~/.agents/skills-backup/`. Without a terminal it skips them and exits 1.
+- Links to skills you have deleted are removed.
+
+Run it again after a tool installs a skill itself. Skills that come from plugins, your
+claude.ai account, or Codex itself are left to those tools. Antigravity documents
+`~/.agents/skills/` for its app and CLI but not for its IDE, which may not see them.
+
+`add` uses the [GitHub CLI](https://cli.github.com) (`gh skill`, in preview) and
+downloads to a temporary directory, so nothing is enabled until you accept it. Skills
+can contain scripts and instructions an agent will follow, so read them first. Update
+downloaded skills with `gh skill update`.
+
+Add `--project` to `sync`, `add`, `new`, or `edit` to use the repo's `.agents/skills/`
+and `.claude/skills/` instead, and commit both.
+
+#### Running skills with Pithy
+
+Pithy runs skills from the project's `.agents/skills/`, then `~/.agents/skills/`, then
+its built-ins (`commit-message`, `repo-overview`). To customize a built-in, use
+`pithy skills edit`.
+
+```bash
+pithy skills list                              # skills Pithy can run
+pithy skills edit commit-message               # copies the built-in to ~/.agents/skills/ first
 git log --oneline -20 | pithy skills run changelog
 pithy skills run repo-overview src/app.py src/util.py
 ```
+
+Pithy makes one LLM call without tools and never executes anything in a skill.
+Skills that rely on agent features (`allowed-tools`, `hooks`, `context`,
+`` !`command` `` injection, `$ARGUMENTS`, bundled scripts or reference files) still
+run, with their text sent as is and a warning on stderr.

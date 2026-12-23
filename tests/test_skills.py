@@ -74,22 +74,35 @@ def test_parse_skill_missing_frontmatter(tmp_path):
     skill_dir.mkdir()
     (skill_dir / "SKILL.md").write_text("No frontmatter here")
 
-    with pytest.raises(ValueError, match="missing YAML frontmatter"):
-        parse_skill(skill_dir)
+    skill = parse_skill(skill_dir)
+
+    assert skill.body == skill.description == "No frontmatter here"
+    assert "missing YAML frontmatter" in skill.problems
 
 
-def test_parse_skill_name_must_match_dir(tmp_path):
-    skill_dir = _write_skill(tmp_path, "review", "name: other\ndescription: x")
+@pytest.mark.parametrize(
+    ("name_line", "problem"),
+    [
+        ("", "missing name"),
+        ("name: Other Name\n", "name 'Other Name' should match directory 'review'"),
+    ],
+)
+def test_parse_skill_uses_directory_name(tmp_path, name_line, problem):
+    skill_dir = _write_skill(tmp_path, "review", f"{name_line}description: x")
 
-    with pytest.raises(ValueError, match="must match directory"):
-        parse_skill(skill_dir)
+    skill = parse_skill(skill_dir)
+
+    assert skill.name == "review"
+    assert skill.problems == (problem,)
 
 
-def test_parse_skill_requires_description(tmp_path):
-    skill_dir = _write_skill(tmp_path, "review", "name: review")
+def test_parse_skill_missing_description_uses_body(tmp_path):
+    skill_dir = _write_skill(tmp_path, "review", "name: review", "First.\nSecond.")
 
-    with pytest.raises(ValueError, match="description"):
-        parse_skill(skill_dir)
+    skill = parse_skill(skill_dir)
+
+    assert skill.description == "First."
+    assert skill.problems == ("missing description",)
 
 
 def test_parse_skill_bad_model(tmp_path):
@@ -115,32 +128,114 @@ def test_parse_skill_metadata_must_be_mapping(tmp_path):
         tmp_path, "review", "name: review\ndescription: x\nmetadata: fast"
     )
 
-    with pytest.raises(ValueError, match="metadata must be"):
-        parse_skill(skill_dir)
+    assert parse_skill(skill_dir).problems == ("metadata should be a YAML mapping",)
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "body", "expected"),
+    [
+        ("allowed-tools: Bash", "Go.", ("allowed-tools",)),
+        ("license: MIT", "Diff: !`git diff`", ("shell injection",)),
+        ("license: MIT", "```!\ngit diff\n```", ("shell injection",)),
+        ("license: MIT", "Fix $ARGUMENTS", ("argument or path placeholders",)),
+        ("license: MIT", "Run scripts/go.sh", ("bundled files",)),
+        ("license: MIT", "Costs $5! `code` and $HOME", ()),
+    ],
+)
+def test_parse_skill_unsupported_features(tmp_path, frontmatter, body, expected):
+    skill_dir = _write_skill(
+        tmp_path, "x", f"name: x\ndescription: x\n{frontmatter}", body
+    )
+    (skill_dir / "scripts").mkdir()
+
+    skill = parse_skill(skill_dir)
+
+    assert skill.unsupported == expected
+    assert skill.body == body
 
 
 def test_builtin_skills_are_valid(tmp_path):
-    for name, (path, source) in discover(tmp_path).items():
-        assert source == "built-in"
-        assert parse_skill(path, source).name == name
+    for name, copies in discover(tmp_path).items():
+        assert [c.label for c in copies] == ["built-in"]
+        skill = parse_skill(copies[0].path)
+        assert skill.name == name
+        assert skill.problems == skill.unsupported == ()
 
 
 # Resolution
 
 
-def test_discover_project_and_override(git_repo):
-    skills_dir = git_repo / ".agents" / "skills"
-    _write_skill(skills_dir, "mine", "name: mine\ndescription: Mine.")
+def _add(parent: Path, name: str = "demo", description: str = "x") -> Path:
+    return _write_skill(parent, name, f"name: {name}\ndescription: {description}")
+
+
+def _labels(name: str) -> list[str]:
+    return [c.label for c in discover()[name]]
+
+
+def test_precedence(git_repo):
+    _add(Path.home() / ".agents/skills", "commit-message", "Mine.")
+    assert _labels("commit-message") == ["~/.agents/skills", "built-in"]
+    assert load_skill("commit-message").description == "Mine."
+
+    _add(git_repo / ".agents/skills", "commit-message", "Project.")
+    assert _labels("commit-message") == [
+        ".agents/skills",
+        "~/.agents/skills",
+        "built-in",
+    ]
+    assert load_skill("commit-message").description == "Project."
+
+
+def test_user_skills_outside_a_repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _add(Path.home() / ".agents/skills")
+
+    assert load_skill("demo").body == "Do it."
+
+
+def test_unshared_tool_skill_points_to_sync(git_repo):
+    _add(Path.home() / ".claude/skills")
+
+    with pytest.raises(ValueError, match="skills sync"):
+        load_skill("demo")
+
+
+def test_symlink_alias_and_broken_symlink(git_repo):
+    skill_dir = _add(git_repo / ".agents/skills")
+    (skill_dir.parent / "alias").symlink_to(skill_dir)
+    (skill_dir.parent / "broken").symlink_to(git_repo / "nowhere")
+
+    assert load_skill("alias").body == "Do it."
+    assert "broken" not in discover()
+
+
+def test_malformed_skill_does_not_affect_others(git_repo):
+    skills_dir = git_repo / ".agents/skills"
+    _write_skill(skills_dir, "bad", "description: [unclosed")
+    (skills_dir / "binary").mkdir()
+    (skills_dir / "binary/SKILL.md").write_bytes(b"\xff\xfe\x00")
+    _add(skills_dir, "good", "Works [really].")
+
+    result = runner.invoke(app, ["skills", "list"])
+
+    assert result.exit_code == 0
+    assert result.stdout.count("invalid:") == 2
+    assert "Works [really]." in result.stdout
+    assert load_skill("good").body == "Do it."
+
+
+def test_load_skill_warns_on_stderr_and_runs_nothing(git_repo, capsys):
     _write_skill(
-        skills_dir, "commit-message", "name: commit-message\ndescription: Custom."
+        git_repo / ".agents/skills", "x", "description: x", "!`touch pwned` $ARGUMENTS"
     )
 
-    found = discover()
+    assert load_skill("x").body == "!`touch pwned` $ARGUMENTS"
 
-    assert found["mine"][1] == "project"
-    assert found["commit-message"][1] == "override"
-    assert found["repo-overview"][1] == "built-in"
-    assert load_skill("commit-message").description == "Custom."
+    captured = capsys.readouterr()
+    assert "shell injection, argument or path placeholders" in captured.err
+    assert captured.out == ""
+    assert not (git_repo / "pwned").exists()
 
 
 def test_load_skill_not_found(git_repo):
@@ -151,12 +246,13 @@ def test_load_skill_not_found(git_repo):
 # new / edit
 
 
-def test_new_skill(git_repo):
-    skill_md = new_skill("demo", "Says hi: politely")
+@pytest.mark.parametrize(("project", "expected"), [(False, "home"), (True, "repo")])
+def test_new_and_edit_targets(git_repo, project, expected):
+    skill_md = new_skill("demo", "Says hi: politely", project=project)
 
-    assert skill_md == git_repo / ".agents/skills/demo/SKILL.md"
-    skill = parse_skill(skill_md.parent)
-    assert skill.description == "Says hi: politely"
+    assert skill_md == git_repo.parent / expected / ".agents/skills/demo/SKILL.md"
+    assert parse_skill(skill_md.parent).description == "Says hi: politely"
+    assert edit_skill("demo") == skill_md
 
 
 def test_new_skill_already_exists(git_repo):
@@ -181,20 +277,31 @@ def test_new_skill_description_too_long(git_repo):
     with pytest.raises(ValueError, match="1024"):
         new_skill("demo", "x" * 1025, git_repo)
 
-    assert not (git_repo / ".agents/skills/demo").exists()
+    assert not (Path.home() / ".agents/skills/demo").exists()
 
 
-def test_edit_builtin_copies_to_project(git_repo):
-    skill_md = edit_skill("commit-message")
+def test_new_project_skill_needs_a_repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
 
-    assert skill_md == git_repo / ".agents/skills/commit-message/SKILL.md"
-    assert discover()["commit-message"][1] == "override"
+    with pytest.raises(ValueError, match="Not in a git repository"):
+        new_skill("demo", project=True)
 
 
-def test_edit_project_skill_in_place(git_repo):
-    skill_md = new_skill("demo")
+@pytest.mark.parametrize(("project", "expected"), [(False, "home"), (True, "repo")])
+def test_edit_builtin_copies_it(git_repo, project, expected):
+    skill_md = edit_skill("commit-message", project=project)
 
-    assert edit_skill("demo") == skill_md
+    root = git_repo.parent / expected
+    assert skill_md == root / ".agents/skills/commit-message/SKILL.md"
+    assert "conventional commit" in skill_md.read_text()
+    assert edit_skill("commit-message") == skill_md
+
+
+def test_edit_project_flag_ignores_user_skill(git_repo):
+    new_skill("demo")
+
+    with pytest.raises(ValueError, match="not in this project"):
+        edit_skill("demo", project=True)
 
 
 # run
@@ -268,10 +375,19 @@ def test_cli_skills_new_editor_failure(git_repo):
 
 
 def test_cli_skills_list_shows_invalid(git_repo):
-    _write_skill(git_repo / ".agents/skills", "broken", "name: wrong\ndescription: x")
+    _write_skill(git_repo / ".agents/skills", "broken", "description: [unclosed")
 
     result = runner.invoke(app, ["skills", "list"])
 
     assert result.exit_code == 0
     assert "broken" in result.stdout
     assert "invalid" in result.stdout
+
+
+def test_cli_skills_list_shows_shadowed_copy(git_repo):
+    _add(git_repo / ".agents/skills")
+    _add(Path.home() / ".agents/skills")
+
+    result = runner.invoke(app, ["skills", "list"])
+
+    assert "not used: .agents/skills wins" in result.stdout

@@ -2,13 +2,15 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from textwrap import shorten
 from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from . import ai_commit, config, git, keys, skills
+from . import ai_commit, config, git, keys, skill_sync, skills
 from .llm import PROVIDERS
 from .summarize import run_summarize
 
@@ -180,17 +182,158 @@ def config_list() -> None:
 # Skills commands
 
 
+ProjectOption = typer.Option(
+    False, "--project", "-p", help="Use this repo's skills instead of your own"
+)
+
+
+def _printable(text: str) -> str:
+    """Make control and invisible characters in downloaded text visible."""
+    return "".join(c if c.isprintable() or c in "\n\t" else "\ufffd" for c in text)
+
+
 @skills_app.command("list")
 def skills_list() -> None:
-    """List built-in and project skills."""
+    """List the skills Pithy can run and where each comes from."""
     table = Table("Name", "Source", "Description")
-    for name, (path, source) in _run(skills.discover).items():
-        try:
-            description = skills.parse_skill(path, source).description
-        except Exception as e:
-            description = f"[red]invalid: {e}[/red]"
-        table.add_row(name, source, description)
+    for name, copies in _run(skills.discover).items():
+        for copy in copies:
+            if copy is not copies[0]:
+                note = f"[dim]not used: {escape(copies[0].label)} wins[/dim]"
+                table.add_row(f"[dim]{escape(name)}[/dim]", escape(copy.label), note)
+                continue
+            try:
+                skill = skills.parse_skill(copy.path)
+                text = escape(shorten(skill.description, 120, placeholder="..."))
+                if skill.unsupported:
+                    needs = ", ".join(skill.unsupported)
+                    text += f"\n[yellow]unsupported: {needs}[/yellow]"
+            except Exception as e:
+                text = f"[red]invalid: {escape(str(e))}[/red]"
+            table.add_row(escape(name), escape(copy.label), text)
     console.print(table)
+
+
+@skills_app.command("status")
+def skills_status() -> None:
+    """Show which skills Claude Code, Codex, and Antigravity can each see."""
+    colors = {"yes": "green", "no": "red", "separate copy": "yellow"}
+    table = Table("Skill", "Level", *(tool.name for tool in skill_sync.TOOLS))
+    levels = [("user", False)] + ([("project", True)] if git.repo_root() else [])
+    pending = []
+    for label, project in levels:
+        for name, states in _run(skill_sync.status, project).items():
+            cells = [f"[{colors[s]}]{s}[/{colors[s]}]" for s in states.values()]
+            table.add_row(escape(name), label, *cells)
+        if changes := _run(skill_sync.plan, project):
+            flag = " --project" if project else ""
+            pending.append(f"pithy skills sync{flag}  ({len(changes)} to fix)")
+    console.print(table)
+    if pending:
+        console.print("Not fully shared. Run:", style="yellow")
+        for command in pending:
+            console.print(f"  {command}", markup=False, highlight=False)
+
+
+@skills_app.command("sync")
+def skills_sync(
+    project: bool = ProjectOption,
+    dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Only show the plan"),
+) -> None:
+    """Share every skill with every tool, keeping one copy in .agents/skills/."""
+    changes = _run(skill_sync.plan, project)
+    if dry_run:
+        for change in changes:
+            console.print(f"• {change}", markup=False, highlight=False)
+    unresolved = 0
+    for change in [] if dry_run else changes:
+        if _run(_sync_one, change, project):
+            console.print(f"✓ {change}", markup=False, highlight=False)
+        else:
+            console.print(f"⚠️  Skipped: {change}", style="yellow", markup=False)
+            unresolved += 1
+    if not changes:
+        console.print("✓ Every skill is already shared", style="green")
+    if unresolved:
+        raise typer.Exit(1)
+
+
+def _sync_one(change: skill_sync.Change, project: bool) -> bool:
+    """Apply a change, asking first where a person has to decide."""
+    if change.kind == "conflict":
+        if not _interactive() or not change.shared.exists():
+            return False
+        typer.echo(f"\n{change}\n{_printable(skill_sync.diff(change))}")
+        choice = typer.prompt(
+            f"Keep which? [s]hared (-), [o]ther in {change.path.parent} (+), or skip",
+            default="skip",
+        ).lower()
+        if choice not in ("s", "shared", "o", "other"):
+            return False
+        backup = skill_sync.resolve_conflict(change, choice[0] == "s", project)
+        console.print(f"  Backed up the other copy to {backup}", markup=False)
+        return True
+    if change.overrides_builtin and not (
+        _interactive()
+        and typer.confirm(
+            f"Sharing '{change.name}' also replaces Pithy's built-in skill of that "
+            "name, which its own commands use. Share it?"
+        )
+    ):
+        return False
+    return skill_sync.apply(change, project)
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+@skills_app.command("add")
+def skills_add(
+    source: str = typer.Argument(..., help="GitHub OWNER/REPO, or a local ./path"),
+    skill: str = typer.Argument(None, help="Skill name (default: choose from a list)"),
+    everything: bool = typer.Option(False, "--all", help="Add every skill in it"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip the review prompt"),
+    project: bool = ProjectOption,
+) -> None:
+    """Download skills, review them, and share them with every tool."""
+    if not yes and not _interactive():
+        typer.echo("Error: reviewing needs a terminal; pass --yes to skip", err=True)
+        raise typer.Exit(1)
+
+    def review(skill_dir: Path) -> bool:
+        return _review(skill_dir, yes)
+
+    added = _run(
+        skill_sync.download,
+        source,
+        skill,
+        review,
+        everything=everything,
+        project=project,
+    )
+    for path in added:
+        console.print(f"✓ Added {skill_sync.short(path)}", style="green", markup=False)
+
+
+def _review(skill_dir: Path, yes: bool) -> bool:
+    """Show what a downloaded skill contains and ask whether to keep it."""
+    skill = skills.parse_skill(skill_dir)
+    files = sorted(
+        str(p.relative_to(skill_dir)) for p in skill_dir.rglob("*") if not p.is_dir()
+    )
+    typer.echo(f"\n{_printable(skill.name)}: {_printable(skill.description)}")
+    typer.echo(f"Files: {_printable(', '.join(files))}")
+    if (skills.BUILTIN_DIR / skill.name).is_dir():
+        typer.echo("Replaces Pithy's built-in skill, which its own commands use.")
+    while not yes:
+        choice = typer.prompt("Add it to every tool? [y]es, [n]o, [v]iew", default="n")
+        if choice.lower() in ("v", "view"):
+            text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+            typer.echo_via_pager(_printable(text))
+            continue
+        return choice.lower() in ("y", "yes")
+    return True
 
 
 @skills_app.command("new")
@@ -199,17 +342,24 @@ def skills_new(
     description: str = typer.Option(
         "", "--description", "-d", help="What the skill does and when to use it"
     ),
+    project: bool = ProjectOption,
 ) -> None:
-    """Create a skill in .agents/skills/ and open it in your editor."""
-    skill_md = _run(skills.new_skill, name, description)
+    """Create a skill, share it with every tool, and open it in your editor."""
+    _run(skills.validate_name, name)
+    _run(skill_sync.check_available, name, project)
+    skill_md = _run(skills.new_skill, name, description, project=project)
+    _run(skill_sync.link, name, project)
     console.print(f"📝 Created {skill_md}")
     _edit_and_validate(skill_md)
 
 
 @skills_app.command("edit")
-def skills_edit(name: str) -> None:
-    """Edit a skill (copies a built-in into .agents/skills/ first)."""
-    skill_md = _run(skills.edit_skill, name)
+def skills_edit(name: str, project: bool = ProjectOption) -> None:
+    """Edit the copy of a skill in use (a built-in is copied to your skills first)."""
+    skill_md = _run(skills.edit_skill, name, project=project)
+    in_project = not skill_md.is_relative_to(skills.store_dir())
+    _run(skill_sync.link, name, in_project)
+    console.print(f"📝 Editing {skill_md}")
     _edit_and_validate(skill_md)
 
 
@@ -241,9 +391,17 @@ def _edit_and_validate(skill_md: Path) -> None:
         raise typer.Exit(1)
     try:
         skill = skills.parse_skill(skill_md.parent)
-    except ValueError as e:
-        console.print(f"⚠️  {e}", style="yellow")
+    except (OSError, ValueError) as e:
+        console.print(f"⚠️  {e}", style="yellow", markup=False)
         return
+    for problem in skill.problems:
+        console.print(f"⚠️  {problem}", style="yellow", markup=False)
+    if skill.unsupported:
+        needs = ", ".join(skill.unsupported)
+        console.print(f"⚠️  Not supported by Pithy: {needs}", style="yellow")
+    used = _run(skills.discover)[skill.name][0]
+    if not used.path.samefile(skill.path):
+        console.print(f"⚠️  Not used: {used.label} wins", style="yellow", markup=False)
     console.print(f"✨ Skill '{skill.name}' saved.", style="green")
 
 
