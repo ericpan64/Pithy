@@ -93,22 +93,32 @@ pithy ai-commit uninstall
 
 Customize the instructions with `pithy skills edit commit-message`.
 
-### Codebase overview
+### Project summary
 
-`pithy summarize` sends a path's files (tracked and untracked, minus anything
-gitignored) to the model in one call and returns a markdown overview: purpose,
-architecture, key flows, commands, dependencies, and gotchas.
+`pithy summarize` makes one model call and returns a short markdown summary of a
+project's goals: what it is for, who it serves, what it can do, and where it is
+heading. It stays away from code specifics, and says so when the intent is unclear.
 
 ```bash
-pithy summarize                    # whole repo, printed to stdout
-pithy summarize src/ -o AGENTS.md  # write to a file
-pithy summarize . -x "tests/*"     # exclude globs (repeatable)
+pithy summarize                      # whole repo, printed to stdout
+pithy summarize src/ -o SUMMARY.md   # one directory or file, written to a file
+pithy summarize . -x "drafts/*"      # exclude globs (repeatable)
 ```
 
-Binary files are listed by path but their contents are not sent; `*.lock`,
-`*.min.*`, and `package-lock.json` are skipped entirely. File contents
-are capped by `--max-chars` (default 400,000); files over the budget are still
-listed, and the overview notes they were omitted.
+The model gets the file list, recent commit subjects (whole repo only), and up to
+60,000 characters of file contents: READMEs first, then package manifests, other
+docs, and source. Files are tracked and untracked ones, minus anything gitignored.
+
+Likely secrets are kept back, with a note on stderr naming the files:
+
+- Files such as `.env`, `*.pem`, `*.key`, SSH keys, `.netrc`, `.npmrc`, and
+  credentials JSON are not sent. Templates like `.env.example` are.
+- Private key blocks, well-known token formats (AWS, GitHub, Anthropic, OpenAI,
+  Slack, and others), and passwords in URLs are replaced with `[REDACTED]`.
+- Symlinks are not followed.
+
+This is a best-effort filter for common names and formats, so it will miss some
+secrets. Use `-x` or `.gitignore` for anything else that must stay private.
 
 ### Skills
 

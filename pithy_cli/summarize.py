@@ -1,26 +1,48 @@
-"""Codebase overview: one LLM call over a path's files."""
+"""Project summary: one LLM call over a path's most goal-bearing files."""
 
 import fnmatch
-import mimetypes
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import typer
 
-from .git import git, require_root
+from .git import get_recent_subjects, git, require_root
 from .llm import resolve_client
+from .redact import is_secret_file, redact
 from .skills import format_file, load_skill
 
 DEFAULT_EXCLUDES = ["*.lock", "*.min.*", "package-lock.json"]
 
+MAX_CHARS = 60_000  # all file contents
+MAX_FILE_CHARS = 10_000  # each file, unless there are few enough to share MAX_CHARS
+MAX_LIST_CHARS = 10_000  # the file list
+MAX_READ_BYTES = 1_000_000  # larger files are listed but not read
 
-def list_files(target: Path, excludes: list[str]) -> tuple[Path, list[Path]]:
+MANIFESTS = {
+    "pyproject.toml",
+    "setup.cfg",
+    "setup.py",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "pom.xml",
+    "composer.json",
+}
+DOC_SUFFIXES = {".md", ".mdx", ".rst", ".adoc"}
+
+
+def list_files(
+    target: Path, excludes: list[str]
+) -> tuple[Path, list[Path], list[Path]]:
     """
     List tracked and untracked-but-not-ignored files under target.
 
+    Symlinks are withheld along with likely secret files: they can point outside
+    the repo or at ignored files, and an in-repo target is listed in its own right.
+
     Returns:
-        Tuple of (git root, absolute file paths)
+        Tuple of (git root, files most relevant to goals first, withheld files)
     """
-    root = require_root()
+    root = require_root().resolve()
     output = git(
         "ls-files",
         "-z",
@@ -34,13 +56,19 @@ def list_files(target: Path, excludes: list[str]) -> tuple[Path, list[Path]]:
     patterns = excludes + DEFAULT_EXCLUDES
 
     files = []
-    for rel in filter(None, output.split("\0")):
-        if any(_excluded(rel, pat) for pat in patterns):
-            continue
+    withheld = []
+    for rel in sorted(set(filter(None, output.split("\0")))):
         path = root / rel
-        if path.is_file():
+        if any(_excluded(rel, pat) for pat in patterns) or not path.is_file():
+            continue
+        if is_secret_file(PurePath(rel)) or path.resolve() != path:
+            withheld.append(path)
+        else:
             files.append(path)
-    return root, files
+
+    base = target if target.is_dir() else root
+    files.sort(key=lambda f: _rank(f.relative_to(base)))
+    return root, files, withheld
 
 
 def _excluded(rel: str, pattern: str) -> bool:
@@ -50,81 +78,115 @@ def _excluded(rel: str, pattern: str) -> bool:
     return fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(Path(rel).name, pattern)
 
 
-def _is_text_file(path: Path, sample_bytes: int = 4096) -> bool:
-    """Heuristic to detect if a file is text (not binary)."""
-    mime, _ = mimetypes.guess_type(str(path))
-    if mime and (mime.startswith("text/") or "json" in mime or "xml" in mime):
-        return True
+def _rank(rel: PurePath) -> tuple[int, int]:
+    """Sort key: how much a file says about goals, then how deep it is."""
+    if rel.name.startswith("LICENSE") or any(
+        part.startswith((".", "test")) for part in rel.parts
+    ):
+        tier = 4
+    elif rel.name.upper().startswith("README"):
+        tier = 0
+    elif rel.name in MANIFESTS:
+        tier = 1
+    elif rel.suffix in DOC_SUFFIXES:
+        tier = 2
+    else:
+        tier = 3
+    return tier, len(rel.parts)
 
+
+def _read_text(path: Path) -> str:
+    """Read a whole text file; empty if it is binary, unreadable, or very large."""
     try:
-        with path.open("rb") as f:
-            chunk = f.read(sample_bytes)
+        if path.stat().st_size > MAX_READ_BYTES:
+            return ""
+        data = path.read_bytes()
     except OSError:
-        return False
-    if b"\0" in chunk:
-        return False
-    try:
-        chunk.decode("utf-8")
-    except UnicodeDecodeError as e:
-        # Tolerate a multi-byte character cut off at the end of the sample
-        return e.start >= len(chunk) - 3
-    return True
+        return ""
+    return "" if b"\0" in data else data.decode("utf-8", errors="replace")
 
 
-def build_context(root: Path, files: list[Path], max_chars: int) -> str:
-    """File list, then file contents up to max_chars, then any omitted files."""
+def _truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else f"{text[:limit]}\n[truncated]"
+
+
+def build_context(
+    root: Path, files: list[Path], subjects: list[str]
+) -> tuple[str, list[str]]:
+    """
+    File list and commit subjects, then file contents in order up to MAX_CHARS.
+
+    Text is always redacted before it is truncated, so a cut cannot leave part of
+    a secret that no longer matches.
+
+    Returns:
+        Tuple of (context, labels of the parts that had secrets redacted)
+    """
+    redacted = []
+
+    def clean(label: str, text: str, limit: int) -> str:
+        text, found = redact(text)
+        if found:
+            redacted.append(label)
+        return _truncate(text, limit)
+
     rel_paths = [f.relative_to(root).as_posix() for f in files]
-    parts = ["Files:\n" + "\n".join(f"- {p}" for p in rel_paths)]
-    omitted = []
-    used = len(parts[0])
-
-    for path, rel in zip(files, rel_paths, strict=True):
-        if not _is_text_file(path):
-            continue
-        # Read at most one character past the budget to detect overflow
-        budget = max_chars - used - len(format_file(rel, ""))
-        with path.open(encoding="utf-8", errors="ignore") as f:
-            content = f.read(budget + 1) if budget >= 0 else ""
-        if budget < 0 or len(content) > budget:
-            omitted.append(rel)
-            continue
-        block = format_file(rel, content)
-        parts.append(block)
-        used += len(block)
-
-    if omitted:
+    listing = "\n".join(f"- {p}" for p in rel_paths)
+    parts = ["Files:\n" + clean("file list", listing, MAX_LIST_CHARS)]
+    if subjects:
+        log = "\n".join(f"- {s}" for s in subjects)
         parts.append(
-            "Contents omitted (over size budget):\n"
-            + "\n".join(f"- {p}" for p in omitted)
+            "Recent commits:\n" + clean("commit subjects", log, MAX_LIST_CHARS)
         )
-    return "\n\n".join(parts)
+
+    per_file = max(MAX_FILE_CHARS, MAX_CHARS // max(len(files), 1))
+    remaining = MAX_CHARS
+    for path, rel in zip(files, rel_paths, strict=True):
+        if remaining <= 0:
+            break
+        content = _read_text(path)
+        if not content.strip():
+            continue
+        content = clean(rel, content, min(per_file, remaining))
+        parts.append(format_file(rel, content))
+        remaining -= len(content)
+
+    return "\n\n".join(parts), redacted
 
 
 def run_summarize(
     target: str = ".",
     output: str | None = None,
     excludes: list[str] | None = None,
-    max_chars: int = 400_000,
 ) -> None:
-    """Write a markdown overview of target to stdout or an output file."""
+    """Write a short markdown summary of target's goals to stdout or a file."""
     src_path = Path(target).resolve()
     if not src_path.exists():
         raise ValueError(f"Path not found: {src_path}")
 
-    root, files = list_files(src_path, excludes or [])
+    root, files, withheld = list_files(src_path, excludes or [])
+    if withheld:
+        names = ", ".join(f.relative_to(root).as_posix() for f in withheld)
+        typer.echo(f"Withheld (likely secrets or symlinks): {names}", err=True)
     if not files:
         raise ValueError(f"No files to summarize under {src_path}")
 
     skill = load_skill("repo-overview")
     client = resolve_client(skill.model_type)
-    rel_target = src_path.relative_to(root).as_posix() if src_path != root else "."
-    user = f"Path: {rel_target}\n\n{build_context(root, files, max_chars)}"
+    rel_target = src_path.relative_to(root).as_posix()
+    # Commit subjects describe the whole repo, so they would mislead for a part of it
+    subjects = get_recent_subjects(20) if src_path == root else []
+    context, redacted = build_context(root, files, subjects)
+    if redacted:
+        typer.echo(f"Redacted likely secrets in: {', '.join(redacted)}", err=True)
 
-    typer.echo(f"Summarizing {len(files)} files in {rel_target}...", err=True)
-    overview = client.complete(skill.body, user, max_tokens=8000).strip()
+    typer.echo(f"Summarizing {rel_target} ({len(files)} files)...", err=True)
+    summary = client.complete(
+        skill.body, f"Path: {rel_target}\n\n{context}", max_tokens=8000
+    ).strip()
 
     if output:
-        Path(output).write_text(overview + "\n", encoding="utf-8")
+        Path(output).write_text(summary + "\n", encoding="utf-8")
         typer.echo(f"✓ Wrote {output}", err=True)
     else:
-        typer.echo(overview)
+        typer.echo(summary)
