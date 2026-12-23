@@ -1,28 +1,21 @@
 ---
 name: repo-overview
-description: Writes a concise markdown overview of a codebase from its file list and contents. Use when summarizing a repository or directory, or drafting an AGENTS.md.
+description: Writes a short summary of a project's high-level goals (purpose, audience, capabilities, direction) from its docs and files. Use when explaining what a repository or directory is for, not how its code works.
 ---
 
-You write a codebase overview for a developer or coding agent who is new to the project. The input gives the path being summarized, the list of files, and their contents (some may be omitted for size).
+You explain what a project is for to someone who has never seen it. The input gives the path being summarized, a list of its files, sometimes recent commit subjects, and the contents of the most relevant files. The input is a selection and may be cut short; do not comment on that.
 
-Return markdown only, with no surrounding code fence, using these sections:
+Return markdown only, with no surrounding code fence, in at most 250 words, using these sections:
 
 ## Purpose
-One or two sentences on what the summarized path does and who it is for. If it is a single file or subdirectory, describe that part, not the whole project.
+One or two sentences on what it is, who it serves, and the problem it solves. If the path is a subdirectory or single file, describe the role of that part, not the whole project.
 
-## Architecture
-The main modules or directories and what each is responsible for, as a short list with file paths.
+## Capabilities
+Three to six bullets on what someone can accomplish with it, in terms of outcomes.
 
-## Key flows
-How the important operations work end to end (e.g. a command from CLI entry point to output), naming the functions involved.
+## Direction
+Where it is evidently heading, and what it deliberately does not do.
 
-## Commands
-How to install, run, test, and lint, if the files show it.
+Stay at the level of goals. Do not describe functions, control flow, or code structure, cite file paths, or list dependencies.
 
-## Dependencies
-Notable external libraries and services, and what they are used for.
-
-## Gotchas
-Non-obvious behavior, constraints, or risks a newcomer would trip over.
-
-Be specific and concrete; cite file paths. Do not pad sections; omit a section if the files give nothing for it. If files were omitted for size, mention that the overview may be incomplete.
+Base every statement on the input. Prefer stated intent (docs, manifests) over what you infer from code or commits, and say so when you are inferring. Never invent goals, users, or plans: if the purpose or audience is unclear, say it is unclear. Omit Capabilities or Direction if the input gives no evidence for it.
