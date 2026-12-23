@@ -2,10 +2,12 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from textwrap import shorten
 from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from . import ai_commit, config, git, keys, skills
@@ -180,16 +182,31 @@ def config_list() -> None:
 # Skills commands
 
 
+UserOption = typer.Option(False, "--user", "-u", help="Use the user-level directory")
+VendorOption = typer.Option(
+    None, "--vendor", help="Use this tool's directory instead of .agents/skills"
+)
+
+
 @skills_app.command("list")
 def skills_list() -> None:
-    """List built-in and project skills."""
+    """List skills and where each comes from; the first of a name is used."""
     table = Table("Name", "Source", "Description")
-    for name, (path, source) in _run(skills.discover).items():
-        try:
-            description = skills.parse_skill(path, source).description
-        except Exception as e:
-            description = f"[red]invalid: {e}[/red]"
-        table.add_row(name, source, description)
+    for name, copies in _run(skills.discover).items():
+        for copy in copies:
+            if copy is not copies[0]:
+                note = f"[dim]not used: {escape(copies[0].label)} wins[/dim]"
+                table.add_row(f"[dim]{escape(name)}[/dim]", escape(copy.label), note)
+                continue
+            try:
+                skill = skills.parse_skill(copy.path)
+                text = escape(shorten(skill.description, 120, placeholder="..."))
+                if skill.unsupported:
+                    needs = ", ".join(skill.unsupported)
+                    text += f"\n[yellow]unsupported: {needs}[/yellow]"
+            except Exception as e:
+                text = f"[red]invalid: {escape(str(e))}[/red]"
+            table.add_row(escape(name), escape(copy.label), text)
     console.print(table)
 
 
@@ -199,17 +216,24 @@ def skills_new(
     description: str = typer.Option(
         "", "--description", "-d", help="What the skill does and when to use it"
     ),
+    user: bool = UserOption,
+    vendor: skills.Vendor | None = VendorOption,
 ) -> None:
-    """Create a skill in .agents/skills/ and open it in your editor."""
-    skill_md = _run(skills.new_skill, name, description)
+    """Create a skill (in .agents/skills/ by default) and open it in your editor."""
+    skill_md = _run(skills.new_skill, name, description, user=user, vendor=vendor)
     console.print(f"📝 Created {skill_md}")
     _edit_and_validate(skill_md)
 
 
 @skills_app.command("edit")
-def skills_edit(name: str) -> None:
-    """Edit a skill (copies a built-in into .agents/skills/ first)."""
-    skill_md = _run(skills.edit_skill, name)
+def skills_edit(
+    name: str,
+    user: bool = UserOption,
+    vendor: skills.Vendor | None = VendorOption,
+) -> None:
+    """Edit a skill where it lives (a built-in is copied to .agents/skills/ first)."""
+    skill_md = _run(skills.edit_skill, name, user=user, vendor=vendor)
+    console.print(f"📝 Editing {skill_md}")
     _edit_and_validate(skill_md)
 
 
@@ -241,9 +265,17 @@ def _edit_and_validate(skill_md: Path) -> None:
         raise typer.Exit(1)
     try:
         skill = skills.parse_skill(skill_md.parent)
-    except ValueError as e:
-        console.print(f"⚠️  {e}", style="yellow")
+    except (OSError, ValueError) as e:
+        console.print(f"⚠️  {e}", style="yellow", markup=False)
         return
+    for problem in skill.problems:
+        console.print(f"⚠️  {problem}", style="yellow", markup=False)
+    if skill.unsupported:
+        needs = ", ".join(skill.unsupported)
+        console.print(f"⚠️  Not supported by Pithy: {needs}", style="yellow")
+    used = _run(skills.discover)[skill.name][0]
+    if not used.path.samefile(skill.path):
+        console.print(f"⚠️  Not used: {used.label} wins", style="yellow", markup=False)
     console.print(f"✨ Skill '{skill.name}' saved.", style="green")
 
 

@@ -128,14 +128,40 @@ metadata:
 Group changes into Added, Changed, and Fixed. Skip internal refactors.
 ```
 
-Project skills live in `.agents/skills/<name>/SKILL.md`, so they are committed
-with the repo and other agent tools can use them too. A project skill with the same
-name as a built-in (`commit-message`, `repo-overview`) overrides it.
+Skills are found in these directories, highest precedence first, so they can be
+shared with other agent tools. User-level skills work in every repo and outside one.
+
+| Directory | Level | Also read by |
+| --- | --- | --- |
+| `.agents/skills/` | project | Codex, Antigravity |
+| `.claude/skills/` | project | Claude Code |
+| `.codex/skills/`, `.agent/skills/` | project | Codex, Antigravity (older locations) |
+| `~/.agents/skills/` | user | Codex, Antigravity |
+| `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills/`) | user | Claude Code |
+| `~/.codex/skills/` (or `$CODEX_HOME/skills/`) | user | Codex (older location) |
+| `~/.gemini/config/skills/`, `~/.gemini/antigravity/skills/` | user | Antigravity (current, older) |
+| built-in | | |
+
+Project directories are relative to the git root. To customize a built-in
+(`commit-message`, `repo-overview`), put a skill with its name in `.agents/skills/`
+or `~/.agents/skills/`. Copies in the vendor directories never replace a built-in,
+so a skill written for a coding agent can't change what the git hook does.
 
 ```bash
-pithy skills list                              # built-in, project, and override skills
-pithy skills new changelog -d "Release notes"  # scaffold and open in $EDITOR
-pithy skills edit commit-message               # copies the built-in into .agents/skills/ first
+pithy skills list                              # every skill, its source, and which copy wins
+pithy skills new changelog -d "Release notes"  # scaffold in .agents/skills/, open $EDITOR
+pithy skills new changelog --user              # in ~/.agents/skills/
+pithy skills new changelog --vendor claude     # in .claude/skills/ (add --user for ~)
+pithy skills edit changelog                    # edits the copy in use, wherever it lives
+pithy skills edit commit-message --user         # copies the built-in to ~/.agents/skills/ first
 git log --oneline -20 | pithy skills run changelog
 pithy skills run repo-overview src/app.py src/util.py
 ```
+
+`--vendor` takes `claude`, `codex`, or `antigravity`; Codex, and Antigravity at
+project level, use `.agents/skills/` anyway.
+
+Pithy makes one LLM call without tools and never executes anything in a skill.
+Skills that rely on agent features (`allowed-tools`, `hooks`, `context`,
+`` !`command` `` injection, `$ARGUMENTS`, bundled scripts or reference files) still
+run, with their text sent as is and a warning on stderr.
