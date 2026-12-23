@@ -6,8 +6,8 @@ followed by markdown instructions. Pithy sends the instructions as the system
 prompt and the input (diff, files, stdin) as the user message. Nothing in a skill
 is ever executed.
 
-Skills are found in the directories listed in SOURCES, then in
-pithy_cli/builtin_skills/.
+Skills are read from .agents/skills/ in the project, then ~/.agents/skills/, then
+pithy_cli/builtin_skills/. skill_sync.py shares the first two with other tools.
 """
 
 import os
@@ -17,9 +17,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
-from typing import NamedTuple
 
 import yaml
 
@@ -27,6 +25,7 @@ from .git import repo_root
 from .llm import ModelType, resolve_client
 
 BUILTIN_DIR = Path(__file__).parent / "builtin_skills"
+STORE = Path(".agents") / "skills"  # relative to the git root or home directory
 
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FRONTMATTER_RE = re.compile(
@@ -37,47 +36,6 @@ FRONTMATTER_RE = re.compile(
 SHELL_RE = re.compile(r"(?:^|\s)!`[^`\n]+`|^\s*```!", re.MULTILINE)
 PLACEHOLDER_RE = re.compile(r"\$ARGUMENTS\b|\$\{CLAUDE_\w+\}")
 AGENT_FIELDS = ("allowed-tools", "arguments", "context", "hooks")
-
-
-class Vendor(StrEnum):
-    CLAUDE = "claude"
-    CODEX = "codex"
-    ANTIGRAVITY = "antigravity"
-
-
-class Source(NamedTuple):
-    """A skills directory: relative to the git root, or to ~ if it starts with ~."""
-
-    path: str
-    vendor: Vendor | None = None
-    home_env: str | None = None  # variable that relocates the directory's parent
-    legacy: bool = False  # still read, but new skills are not created here
-
-    @property
-    def user(self) -> bool:
-        return self.path.startswith("~")
-
-    def resolve(self, git_root: Path | None) -> Path | None:
-        """Return the absolute directory, or None for a project outside a repo."""
-        if not self.user:
-            return git_root / self.path if git_root else None
-        if self.home_env and (home := os.environ.get(self.home_env)):
-            return Path(home).expanduser().absolute() / "skills"
-        return Path.home() / self.path.removeprefix("~/")
-
-
-# Highest precedence first. Codex and Antigravity use .agents/skills natively.
-SOURCES = (
-    Source(".agents/skills"),
-    Source(".claude/skills", Vendor.CLAUDE),
-    Source(".codex/skills", Vendor.CODEX, legacy=True),
-    Source(".agent/skills", Vendor.ANTIGRAVITY, legacy=True),
-    Source("~/.agents/skills"),
-    Source("~/.claude/skills", Vendor.CLAUDE, "CLAUDE_CONFIG_DIR"),
-    Source("~/.codex/skills", Vendor.CODEX, "CODEX_HOME", legacy=True),
-    Source("~/.gemini/config/skills", Vendor.ANTIGRAVITY),
-    Source("~/.gemini/antigravity/skills", Vendor.ANTIGRAVITY, legacy=True),
-)
 
 
 @dataclass(frozen=True)
@@ -94,19 +52,17 @@ class Skill:
 @dataclass(frozen=True)
 class Location:
     path: Path  # skill directory
-    source: Source | None = None  # None for a built-in
+    label: str  # ".agents/skills", "~/.agents/skills", or "built-in"
 
-    @property
-    def label(self) -> str:
-        """Where the skill lives, e.g. '.agents/skills' or '~/.claude/skills'."""
-        if self.source is None:
-            return "built-in"
-        if not self.source.user:
-            return self.source.path
-        parent, home = self.path.parent, Path.home()
-        if parent.is_relative_to(home):
-            return f"~/{parent.relative_to(home)}"
-        return str(parent)
+
+def store_dir(project: bool = False, git_root: Path | None = None) -> Path:
+    """Return the shared skills directory: the user's, or the project's."""
+    if not project:
+        return Path.home() / STORE
+    root = git_root or repo_root()
+    if root is None:
+        raise ValueError("Not in a git repository")
+    return root / STORE
 
 
 def validate_name(name: object) -> None:
@@ -193,41 +149,30 @@ def _unsupported(skill_dir: Path, meta: dict, body: str) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _skill_dirs(parent: Path) -> list[Path]:
-    """List skill directories in parent; unreadable or missing ones are skipped."""
+def skill_dirs(parent: Path) -> list[Path]:
+    """List skill directories in parent; hidden or unreadable ones are skipped."""
     try:
         entries = sorted(parent.iterdir())
     except OSError:
         return []
-    return [d for d in entries if os.path.isfile(d / "SKILL.md")]
+    return [
+        d
+        for d in entries
+        if not d.name.startswith(".") and os.path.isfile(d / "SKILL.md")
+    ]
 
 
 def discover(git_root: Path | None = None) -> dict[str, list[Location]]:
-    """
-    Map each skill name to every copy found, the one Pithy uses first.
-
-    A vendor skill never replaces a built-in: it was written for an agent with
-    tools, and commands like the git hook depend on the built-in's behaviour.
-    """
+    """Map each skill name to every copy Pithy can read, the one it uses first."""
     root = git_root or repo_root()
+    parents = [(Path.home() / STORE, f"~/{STORE}"), (BUILTIN_DIR, "built-in")]
+    if root:
+        parents.insert(0, (root / STORE, str(STORE)))
+
     found: dict[str, list[Location]] = {}
-    seen: set[tuple[str, Path]] = set()
-
-    for source in SOURCES:
-        directory = source.resolve(root)
-        for d in _skill_dirs(directory) if directory else []:
-            # The same skill can be reachable twice through symlinks
-            key = (d.name, (d / "SKILL.md").resolve())
-            if key not in seen:
-                seen.add(key)
-                found.setdefault(d.name, []).append(Location(d, source))
-
-    for d in _skill_dirs(BUILTIN_DIR):
-        copies = [*found.get(d.name, []), Location(d)]
-        # Stable sort: vendor copies move after the built-in
-        copies.sort(key=lambda c: bool(c.source and c.source.vendor))
-        found[d.name] = copies
-
+    for parent, label in parents:
+        for d in skill_dirs(parent):
+            found.setdefault(d.name, []).append(Location(d, label))
     return dict(sorted(found.items()))
 
 
@@ -235,7 +180,10 @@ def load_skill(name: str, git_root: Path | None = None) -> Skill:
     """Load the highest-precedence skill, warning if it needs agent features."""
     found = discover(git_root)
     if name not in found:
-        raise ValueError(f"Skill '{name}' not found. Run 'pithy skills list'.")
+        raise ValueError(
+            f"Skill '{name}' not found. Run 'pithy skills list' to see what is "
+            "available, or 'pithy skills sync' if another tool has it."
+        )
     skill = parse_skill(found[name][0].path)
     if skill.unsupported:
         print(
@@ -246,37 +194,19 @@ def load_skill(name: str, git_root: Path | None = None) -> Skill:
     return skill
 
 
-def target_dir(
-    user: bool = False, vendor: Vendor | None = None, git_root: Path | None = None
-) -> Path:
-    """
-    Return the directory where new skills go; .agents/skills by default.
-
-    A vendor without a current directory of its own at this level reads
-    .agents/skills, so that is used.
-    """
-    level = [s for s in SOURCES if s.user == user and not s.legacy]
-    source = next((s for s in level if s.vendor == vendor), level[0])
-    directory = source.resolve(git_root or repo_root())
-    if directory is None:
-        raise ValueError("Not in a git repository (use --user for a user-level skill)")
-    return directory
-
-
 def new_skill(
     name: str,
     description: str = "",
     git_root: Path | None = None,
     *,
-    user: bool = False,
-    vendor: Vendor | None = None,
+    project: bool = False,
 ) -> Path:
-    """Scaffold <target dir>/<name>/SKILL.md and return its path."""
+    """Scaffold <store>/<name>/SKILL.md and return its path."""
     validate_name(name)
     description = description.strip()
     if len(description) > 1024:
         raise ValueError("Description must be at most 1024 characters")
-    skill_dir = target_dir(user, vendor, git_root) / name
+    skill_dir = store_dir(project, git_root) / name
     if skill_dir.exists():
         raise ValueError(f"Skill '{name}' already exists at {skill_dir}")
 
@@ -301,45 +231,28 @@ def new_skill(
 
 
 def edit_skill(
-    name: str,
-    git_root: Path | None = None,
-    *,
-    user: bool = False,
-    vendor: Vendor | None = None,
+    name: str, git_root: Path | None = None, *, project: bool = False
 ) -> Path:
     """
-    Return the SKILL.md to edit: the copy in use, wherever it lives.
+    Return the SKILL.md to edit: the copy in use, or with project the project's.
 
-    With user or vendor, only copies there are considered. A built-in is copied to
-    the target directory first.
+    A built-in is copied to the store first.
     """
     copies = discover(git_root).get(name, [])
     if not copies:
         raise ValueError(
-            f"Skill '{name}' not found. Run 'pithy skills new {name}' to create it."
+            f"Skill '{name}' not found. Run 'pithy skills new {name}' to create it, "
+            "or 'pithy skills sync' if another tool has it."
         )
-
-    if not user and vendor is None:
-        if copies[0].source:
-            return copies[0].path / "SKILL.md"
-        target = target_dir(git_root=git_root)
-    else:
-        target = target_dir(user, vendor, git_root)
-        # Checked directly: discover() omits a directory that is only a symlink
-        if (target / name / "SKILL.md").is_file():
-            return target / name / "SKILL.md"
-        for copy in copies:  # legacy vendor directories
-            if copy.source and (copy.source.user, copy.source.vendor) == (user, vendor):
-                return copy.path / "SKILL.md"
+    if copies[0].label == str(STORE) or (not project and copies[0].label != "built-in"):
+        return copies[0].path / "SKILL.md"
 
     builtin = BUILTIN_DIR / name
     if not builtin.is_dir():
-        raise ValueError(
-            f"Skill '{name}' is not in {target}; it is in "
-            f"{', '.join(c.label for c in copies)}"
-        )
-    shutil.copytree(builtin, target / name)
-    return target / name / "SKILL.md"
+        raise ValueError(f"Skill '{name}' is not in this project's {STORE}")
+    target = store_dir(project, git_root) / name
+    shutil.copytree(builtin, target)
+    return target / "SKILL.md"
 
 
 def format_file(label: str, content: str) -> str:

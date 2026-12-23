@@ -128,38 +128,54 @@ metadata:
 Group changes into Added, Changed, and Fixed. Skip internal refactors.
 ```
 
-Skills are found in these directories, highest precedence first, so they can be
-shared with other agent tools. User-level skills work in every repo and outside one.
+#### One set of skills for every tool
 
-| Directory | Level | Also read by |
-| --- | --- | --- |
-| `.agents/skills/` | project | Codex, Antigravity |
-| `.claude/skills/` | project | Claude Code |
-| `.codex/skills/`, `.agent/skills/` | project | Codex, Antigravity (older locations) |
-| `~/.agents/skills/` | user | Codex, Antigravity |
-| `~/.claude/skills/` (or `$CLAUDE_CONFIG_DIR/skills/`) | user | Claude Code |
-| `~/.codex/skills/` (or `$CODEX_HOME/skills/`) | user | Codex (older location) |
-| `~/.gemini/config/skills/`, `~/.gemini/antigravity/skills/` | user | Antigravity (current, older) |
-| built-in | | |
-
-Project directories are relative to the git root. To customize a built-in
-(`commit-message`, `repo-overview`), put a skill with its name in `.agents/skills/`
-or `~/.agents/skills/`. Copies in the vendor directories never replace a built-in,
-so a skill written for a coding agent can't change what the git hook does.
+Your skills live in one place, `~/.agents/skills/`, and every tool uses that copy.
+Codex and Antigravity read it directly. Claude Code doesn't, so Pithy adds a symlink
+for each skill in `~/.claude/skills/`.
 
 ```bash
-pithy skills list                              # every skill, its source, and which copy wins
-pithy skills new changelog -d "Release notes"  # scaffold in .agents/skills/, open $EDITOR
-pithy skills new changelog --user              # in ~/.agents/skills/
-pithy skills new changelog --vendor claude     # in .claude/skills/ (add --user for ~)
-pithy skills edit changelog                    # edits the copy in use, wherever it lives
-pithy skills edit commit-message --user         # copies the built-in to ~/.agents/skills/ first
+pithy skills sync                              # share every skill you have with every tool
+pithy skills sync --dry-run                    # show what that would change
+pithy skills status                            # which tool can see which skill
+
+pithy skills add vercel-labs/agent-skills      # choose, review, and share a downloaded skill
+pithy skills new changelog -d "Release notes"  # create, share, and open in $EDITOR
+pithy skills edit changelog                    # one edit, updated everywhere
+```
+
+`sync` looks in each tool's own skill directories:
+
+- A skill only one tool has is moved to `~/.agents/skills/`, with a symlink left behind.
+- An identical copy is replaced with a symlink.
+- If copies differ, it shows the diff and asks which to keep. The other goes to
+  `~/.agents/skills-backup/`. Without a terminal it skips them and exits 1.
+- Links to skills you have deleted are removed.
+
+Run it again after a tool installs a skill itself. Skills that come from plugins, your
+claude.ai account, or Codex itself are left to those tools. Antigravity documents
+`~/.agents/skills/` for its app and CLI but not for its IDE, which may not see them.
+
+`add` uses the [GitHub CLI](https://cli.github.com) (`gh skill`, in preview) and
+downloads to a temporary directory, so nothing is enabled until you accept it. Skills
+can contain scripts and instructions an agent will follow, so read them first. Update
+downloaded skills with `gh skill update`.
+
+Add `--project` to `sync`, `add`, `new`, or `edit` to use the repo's `.agents/skills/`
+and `.claude/skills/` instead, and commit both.
+
+#### Running skills with Pithy
+
+Pithy runs skills from the project's `.agents/skills/`, then `~/.agents/skills/`, then
+its built-ins (`commit-message`, `repo-overview`). To customize a built-in, use
+`pithy skills edit`.
+
+```bash
+pithy skills list                              # skills Pithy can run
+pithy skills edit commit-message               # copies the built-in to ~/.agents/skills/ first
 git log --oneline -20 | pithy skills run changelog
 pithy skills run repo-overview src/app.py src/util.py
 ```
-
-`--vendor` takes `claude`, `codex`, or `antigravity`; Codex, and Antigravity at
-project level, use `.agents/skills/` anyway.
 
 Pithy makes one LLM call without tools and never executes anything in a skill.
 Skills that rely on agent features (`allowed-tools`, `hooks`, `context`,

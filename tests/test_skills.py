@@ -13,8 +13,6 @@ from typer.testing import CliRunner
 from pithy_cli.cli import app
 from pithy_cli.llm import ModelType
 from pithy_cli.skills import (
-    SOURCES,
-    Vendor,
     discover,
     edit_skill,
     load_skill,
@@ -175,72 +173,32 @@ def _labels(name: str) -> list[str]:
     return [c.label for c in discover()[name]]
 
 
-def test_precedence_across_all_sources(git_repo):
-    # Written in reverse, so order can't come from creation time
-    for source in reversed(SOURCES):
-        _add(source.resolve(git_repo), description=source.path)
-
-    assert _labels("demo") == [
-        ".agents/skills",
-        ".claude/skills",
-        ".codex/skills",
-        ".agent/skills",
-        "~/.agents/skills",
-        "~/.claude/skills",
-        "~/.codex/skills",
-        "~/.gemini/config/skills",
-        "~/.gemini/antigravity/skills",
-    ]
-    assert load_skill("demo").description == ".agents/skills"
-
-
-def test_user_and_vendor_skills_outside_a_repo(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    _add(Path.home() / ".agents/skills", "mine")
-    _add(Path.home() / ".claude/skills", "theirs")
-
-    assert _labels("mine") == ["~/.agents/skills"]
-    assert load_skill("theirs").body == "Do it."
-
-
-def test_home_env_vars_relocate_vendor_dirs(tmp_path, git_repo, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "cx"))
-    _add(tmp_path / "cc/skills", "a")
-    _add(tmp_path / "cx/skills", "b")
-    _add(Path.home() / ".claude/skills", "ignored")
-
-    assert _labels("a") == [str(tmp_path / "cc/skills")]
-    assert _labels("b") == [str(tmp_path / "cx/skills")]
-    assert "ignored" not in discover()
-
-
-def test_agents_skills_override_builtin_but_vendor_skills_do_not(git_repo):
-    _add(git_repo / ".claude/skills", "commit-message")
-    assert _labels("commit-message") == ["built-in", ".claude/skills"]
-
+def test_precedence(git_repo):
     _add(Path.home() / ".agents/skills", "commit-message", "Mine.")
-    assert _labels("commit-message") == [
-        "~/.agents/skills",
-        "built-in",
-        ".claude/skills",
-    ]
+    assert _labels("commit-message") == ["~/.agents/skills", "built-in"]
     assert load_skill("commit-message").description == "Mine."
 
+    _add(git_repo / ".agents/skills", "commit-message", "Project.")
+    assert _labels("commit-message") == [
+        ".agents/skills",
+        "~/.agents/skills",
+        "built-in",
+    ]
+    assert load_skill("commit-message").description == "Project."
 
-@pytest.mark.parametrize("link_parent", [True, False])
-def test_symlinked_skill_is_not_a_collision(git_repo, link_parent):
-    skill_dir = _add(git_repo / ".agents/skills")
-    link = git_repo / ".claude/skills"
-    if link_parent:
-        link.parent.mkdir()
-        link.symlink_to(skill_dir.parent)
-    else:
-        link.mkdir(parents=True)
-        (link / "demo").symlink_to(skill_dir)
 
-    assert _labels("demo") == [".agents/skills"]
-    assert edit_skill("demo", vendor=Vendor.CLAUDE).samefile(skill_dir / "SKILL.md")
+def test_user_skills_outside_a_repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _add(Path.home() / ".agents/skills")
+
+    assert load_skill("demo").body == "Do it."
+
+
+def test_unshared_tool_skill_points_to_sync(git_repo):
+    _add(Path.home() / ".claude/skills")
+
+    with pytest.raises(ValueError, match="skills sync"):
+        load_skill("demo")
 
 
 def test_symlink_alias_and_broken_symlink(git_repo):
@@ -253,7 +211,7 @@ def test_symlink_alias_and_broken_symlink(git_repo):
 
 
 def test_malformed_skill_does_not_affect_others(git_repo):
-    skills_dir = git_repo / ".claude/skills"
+    skills_dir = git_repo / ".agents/skills"
     _write_skill(skills_dir, "bad", "description: [unclosed")
     (skills_dir / "binary").mkdir()
     (skills_dir / "binary/SKILL.md").write_bytes(b"\xff\xfe\x00")
@@ -269,7 +227,7 @@ def test_malformed_skill_does_not_affect_others(git_repo):
 
 def test_load_skill_warns_on_stderr_and_runs_nothing(git_repo, capsys):
     _write_skill(
-        git_repo / ".claude/skills", "x", "description: x", "!`touch pwned` $ARGUMENTS"
+        git_repo / ".agents/skills", "x", "description: x", "!`touch pwned` $ARGUMENTS"
     )
 
     assert load_skill("x").body == "!`touch pwned` $ARGUMENTS"
@@ -288,12 +246,13 @@ def test_load_skill_not_found(git_repo):
 # new / edit
 
 
-def test_new_skill(git_repo):
-    skill_md = new_skill("demo", "Says hi: politely")
+@pytest.mark.parametrize(("project", "expected"), [(False, "home"), (True, "repo")])
+def test_new_and_edit_targets(git_repo, project, expected):
+    skill_md = new_skill("demo", "Says hi: politely", project=project)
 
-    assert skill_md == git_repo / ".agents/skills/demo/SKILL.md"
-    skill = parse_skill(skill_md.parent)
-    assert skill.description == "Says hi: politely"
+    assert skill_md == git_repo.parent / expected / ".agents/skills/demo/SKILL.md"
+    assert parse_skill(skill_md.parent).description == "Says hi: politely"
+    assert edit_skill("demo") == skill_md
 
 
 def test_new_skill_already_exists(git_repo):
@@ -318,76 +277,31 @@ def test_new_skill_description_too_long(git_repo):
     with pytest.raises(ValueError, match="1024"):
         new_skill("demo", "x" * 1025, git_repo)
 
-    assert not (git_repo / ".agents/skills/demo").exists()
+    assert not (Path.home() / ".agents/skills/demo").exists()
 
 
-def test_edit_builtin_copies_to_project(git_repo):
-    skill_md = edit_skill("commit-message")
-
-    assert skill_md == git_repo / ".agents/skills/commit-message/SKILL.md"
-    assert _labels("commit-message") == [".agents/skills", "built-in"]
-
-
-def test_edit_project_skill_in_place(git_repo):
-    skill_md = new_skill("demo")
-
-    assert edit_skill("demo") == skill_md
-
-
-@pytest.mark.parametrize(
-    ("user", "vendor", "expected"),
-    [
-        (False, None, "repo/.agents/skills"),
-        (False, Vendor.CLAUDE, "repo/.claude/skills"),
-        (False, Vendor.CODEX, "repo/.agents/skills"),
-        (False, Vendor.ANTIGRAVITY, "repo/.agents/skills"),
-        (True, None, "home/.agents/skills"),
-        (True, Vendor.CLAUDE, "home/.claude/skills"),
-        (True, Vendor.CODEX, "home/.agents/skills"),
-        (True, Vendor.ANTIGRAVITY, "home/.gemini/config/skills"),
-    ],
-)
-def test_new_and_edit_targets(git_repo, user, vendor, expected):
-    skill_md = new_skill("demo", user=user, vendor=vendor)
-
-    assert skill_md == git_repo.parent / expected / "demo/SKILL.md"
-    assert edit_skill("demo", user=user, vendor=vendor) == skill_md
-    assert edit_skill("demo") == skill_md
-
-
-def test_new_outside_a_repo_needs_user(tmp_path, monkeypatch):
+def test_new_project_skill_needs_a_repo(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
-    with pytest.raises(ValueError, match="--user"):
-        new_skill("demo")
-    assert new_skill("demo", user=True).exists()
+    with pytest.raises(ValueError, match="Not in a git repository"):
+        new_skill("demo", project=True)
 
 
-def test_edit_never_picks_a_vendor_copy_of_a_builtin(git_repo):
-    _add(git_repo / ".claude/skills", "commit-message")
+@pytest.mark.parametrize(("project", "expected"), [(False, "home"), (True, "repo")])
+def test_edit_builtin_copies_it(git_repo, project, expected):
+    skill_md = edit_skill("commit-message", project=project)
 
-    skill_md = edit_skill("commit-message")
-
-    assert skill_md == git_repo / ".agents/skills/commit-message/SKILL.md"
+    root = git_repo.parent / expected
+    assert skill_md == root / ".agents/skills/commit-message/SKILL.md"
     assert "conventional commit" in skill_md.read_text()
+    assert edit_skill("commit-message") == skill_md
 
 
-def test_edit_selects_a_copy(git_repo):
-    _add(git_repo / ".agents/skills")
-    user_dir = _add(Path.home() / ".agents/skills")
-    legacy_dir = _add(Path.home() / ".codex/skills", "old")
+def test_edit_project_flag_ignores_user_skill(git_repo):
+    new_skill("demo")
 
-    assert edit_skill("demo", user=True) == user_dir / "SKILL.md"
-    assert edit_skill("old", user=True, vendor=Vendor.CODEX) == legacy_dir / "SKILL.md"
-    with pytest.raises(ValueError, match="it is in .agents/skills, ~/.agents/skills"):
-        edit_skill("demo", vendor=Vendor.CLAUDE)
-
-
-def test_edit_builtin_copies_to_user_dir(git_repo):
-    skill_md = edit_skill("commit-message", user=True)
-
-    assert skill_md == Path.home() / ".agents/skills/commit-message/SKILL.md"
-    assert not (git_repo / ".agents").exists()
+    with pytest.raises(ValueError, match="not in this project"):
+        edit_skill("demo", project=True)
 
 
 # run
@@ -470,24 +384,10 @@ def test_cli_skills_list_shows_invalid(git_repo):
     assert "invalid" in result.stdout
 
 
-def test_cli_skills_list_shows_sources_and_collisions(git_repo):
+def test_cli_skills_list_shows_shadowed_copy(git_repo):
     _add(git_repo / ".agents/skills")
-    _add(Path.home() / ".claude/skills")
+    _add(Path.home() / ".agents/skills")
 
     result = runner.invoke(app, ["skills", "list"])
 
-    assert "~/.claude/skills" in result.stdout
     assert "not used: .agents/skills wins" in result.stdout
-
-
-def test_cli_skills_new_warns_when_not_used(git_repo):
-    _add(git_repo / ".agents/skills")
-
-    with patch("pithy_cli.skills.open_in_editor", return_value=0):
-        result = runner.invoke(
-            app, ["skills", "new", "demo", "--user", "--vendor", "claude"]
-        )
-
-    assert result.exit_code == 0
-    assert (Path.home() / ".claude/skills/demo/SKILL.md").exists()
-    assert "Not used: .agents/skills wins" in result.stdout
