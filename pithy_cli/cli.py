@@ -13,11 +13,11 @@ from .llm import PROVIDERS
 from .recap import run_recap
 from .summarize import run_summarize
 
-app = typer.Typer()
-keys_app = typer.Typer()
-ai_commit_app = typer.Typer()
-skills_app = typer.Typer()
-config_app = typer.Typer()
+app = typer.Typer(no_args_is_help=True)
+keys_app = typer.Typer(no_args_is_help=True)
+ai_commit_app = typer.Typer(no_args_is_help=True)
+skills_app = typer.Typer(no_args_is_help=True)
+config_app = typer.Typer(no_args_is_help=True)
 
 app.add_typer(keys_app, name="keys", help="API key management")
 app.add_typer(ai_commit_app, name="ai-commit", help="AI-powered commit messages")
