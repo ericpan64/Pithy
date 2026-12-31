@@ -122,6 +122,37 @@ This is a best-effort filter for common names and formats, so it will miss some
 secrets. Use `-x` for anything else that must stay private; `.gitignore` only
 excludes untracked files.
 
+### Daily recap
+
+`pithy recap` reads your local Claude Code and Codex sessions and makes one call to
+the fast model for a short summary by project: what you asked for, what got done,
+and what is still open.
+
+```bash
+pithy recap                       # today so far
+pithy recap --date yesterday      # or a date, like 2026-01-31
+pithy recap --days 7 -o WEEK.md   # the last 7 days, written to a file
+pithy recap --dry-run             # print what would be sent, without calling a model
+pithy recap -x clientco -x "~/work/*"  # leave out projects or folders (repeatable)
+```
+
+The model gets the period, each project's root path, the tool name, the session
+start and end times, your prompts, and the agent's last reply to each one, cut to
+2,000 characters or less. Tool calls and output, reasoning, subagents, and text the
+tools add themselves are left out. The session files are only read, never changed.
+A relative exclude such as `clientco/*` matches that folder anywhere in the path.
+The 200,000-character cap covers the period line and the conversation text.
+
+This sends parts of your conversations to your model provider. To always leave some
+projects out, set `PITHY_RECAP_EXCLUDE` to a comma-separated list; `-x` adds to it.
+A session is left out entirely if its working directory was ever in an excluded
+folder, but a mention of that project in another session is not detected. Secrets are replaced
+with `[REDACTED]` using the same best-effort filter as `pithy summarize`.
+
+Sessions are found in `~/.claude` and `~/.codex` (or `$CLAUDE_CONFIG_DIR` and
+`$CODEX_HOME`). Neither format is documented as stable, so an update to either tool
+may need a fix here. Customize the instructions with `pithy skills edit daily-recap`.
+
 ### Skills
 
 Pithy's instructions are [Agent Skills](https://agentskills.io): a folder with a
@@ -142,7 +173,8 @@ Group changes into Added, Changed, and Fixed. Skip internal refactors.
 
 Project skills live in `.agents/skills/<name>/SKILL.md`, so they are committed
 with the repo and other agent tools can use them too. A project skill with the same
-name as a built-in (`commit-message`, `repo-overview`) overrides it.
+name as a built-in (`commit-message`, `repo-overview`, `daily-recap`)
+overrides it.
 
 ```bash
 pithy skills list                              # built-in, project, and override skills
