@@ -138,8 +138,10 @@ def test_parse_skill_metadata_must_be_mapping(tmp_path):
         ("license: MIT", "Diff: !`git diff`", ("shell injection",)),
         ("license: MIT", "```!\ngit diff\n```", ("shell injection",)),
         ("license: MIT", "Fix $ARGUMENTS", ("argument or path placeholders",)),
+        ("license: MIT", "Review $0 then $1", ("argument or path placeholders",)),
+        ("license: MIT", "Costs $5", ("argument or path placeholders",)),
         ("license: MIT", "Run scripts/go.sh", ("bundled files",)),
-        ("license: MIT", "Costs $5! `code` and $HOME", ()),
+        ("license: MIT", "Use `code` and $HOME", ()),
     ],
 )
 def test_parse_skill_unsupported_features(tmp_path, frontmatter, body, expected):
@@ -199,6 +201,14 @@ def test_unshared_tool_skill_points_to_sync(git_repo):
 
     with pytest.raises(ValueError, match="skills sync"):
         load_skill("demo")
+
+
+def test_aliased_project_store_is_listed_once(git_repo):
+    _add(Path.home() / ".agents/skills")
+    (git_repo / ".agents").mkdir()
+    (git_repo / ".agents/skills").symlink_to(Path.home() / ".agents/skills")
+
+    assert _labels("demo") == [".agents/skills"]
 
 
 def test_symlink_alias_and_broken_symlink(git_repo):

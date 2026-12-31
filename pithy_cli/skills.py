@@ -34,7 +34,7 @@ FRONTMATTER_RE = re.compile(
 
 # Claude Code's !`command` and ```! blocks, and its argument/path placeholders
 SHELL_RE = re.compile(r"(?:^|\s)!`[^`\n]+`|^\s*```!", re.MULTILINE)
-PLACEHOLDER_RE = re.compile(r"\$ARGUMENTS\b|\$\{CLAUDE_\w+\}")
+PLACEHOLDER_RE = re.compile(r"\$ARGUMENTS\b|\$[0-9]+\b|\$\{CLAUDE_\w+\}")
 AGENT_FIELDS = ("allowed-tools", "arguments", "context", "hooks")
 
 
@@ -170,8 +170,13 @@ def discover(git_root: Path | None = None) -> dict[str, list[Location]]:
         parents.insert(0, (root / STORE, str(STORE)))
 
     found: dict[str, list[Location]] = {}
+    seen: set[tuple[str, Path]] = set()
     for parent, label in parents:
         for d in skill_dirs(parent):
+            key = (d.name, (d / "SKILL.md").resolve())
+            if key in seen:
+                continue
+            seen.add(key)
             found.setdefault(d.name, []).append(Location(d, label))
     return dict(sorted(found.items()))
 

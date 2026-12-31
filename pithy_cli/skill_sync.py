@@ -220,7 +220,7 @@ def apply(change: Change, project: bool = False) -> bool:
             return False
         shared.parent.mkdir(parents=True, exist_ok=True)
         if change.kind == "adopt":
-            shared.symlink_to(path.resolve())
+            _link(shared, path.resolve(), project)
             return True
         shutil.move(path, shared)
         try:
@@ -306,6 +306,20 @@ def status(project: bool = False) -> dict[str, dict[str, str]]:
     return {name: {t.name: state(t, name) for t in TOOLS} for name in sorted(names)}
 
 
+def _reject_symlinks(skill_dir: Path) -> None:
+    """Refuse a downloaded tree that can read files outside itself."""
+    if skill_dir.is_symlink():
+        raise ValueError(f"Downloaded skill '{skill_dir.name}' is a symlink")
+    for parent, dirs, names in os.walk(skill_dir, followlinks=False):
+        for name in [*dirs, *names]:
+            path = Path(parent, name)
+            if path.is_symlink():
+                rel = path.relative_to(skill_dir)
+                raise ValueError(
+                    f"Downloaded skill '{skill_dir.name}' contains a symlink: {rel}"
+                )
+
+
 def download(
     source: str,
     skill: str | None,
@@ -345,6 +359,7 @@ def download(
             raise ValueError("No skill was downloaded; name one, or use --all")
         for d in found:
             check_available(d.name, project)
+            _reject_symlinks(d)
         for d in found:
             if review(d):
                 store.mkdir(parents=True, exist_ok=True)

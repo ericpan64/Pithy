@@ -153,6 +153,20 @@ def test_conflict_can_be_skipped():
     assert not other.is_symlink()
 
 
+def test_project_adopt_uses_a_relative_link(git_repo, tmp_path):
+    source = _add(tmp_path / "dev")
+    claude = git_repo / ".claude/skills"
+    claude.mkdir(parents=True)
+    (claude / "demo").symlink_to(source)
+
+    assert _sync("--project").exit_code == 0
+
+    link = git_repo / STORE / "demo"
+    assert link.is_symlink()
+    assert not Path(link.readlink()).is_absolute()
+    assert link.samefile(source)
+
+
 def test_skill_linked_from_elsewhere_is_not_moved(tmp_path):
     source = _add(tmp_path / "dev")
     _home(".claude/skills").mkdir(parents=True)
@@ -309,6 +323,22 @@ def test_new_is_shared_at_once(project):
     assert status(project) == {"demo": ALL}
 
 
+def test_new_refuses_a_builtin_name():
+    result = runner.invoke(app, ["skills", "new", "commit-message"])
+
+    assert result.exit_code == 1
+    assert "pithy skills edit commit-message" in result.output
+    assert not _home(STORE + "/commit-message").exists()
+
+
+def test_new_rolls_back_when_linking_fails():
+    with patch("pithy_cli.skill_sync.link", side_effect=OSError("no symlinks")):
+        result = runner.invoke(app, ["skills", "new", "demo"])
+
+    assert result.exit_code == 1
+    assert not _home(STORE + "/demo").exists()
+
+
 def test_new_refuses_a_name_another_tool_has():
     _add(_home(".codex/skills"))
 
@@ -403,6 +433,45 @@ def test_add_reports_when_nothing_was_downloaded(fake_gh):
 def test_add_local_path(fake_gh):
     assert _invoke_add("./mine", "--yes").exit_code == 0
     assert "--from-local" in fake_gh[1][0]
+
+
+def test_add_rejects_downloaded_symlinks(fake_gh, tmp_path):
+    secret = tmp_path / "secret.md"
+    secret.write_text("private\n")
+
+    def run(command, *args, **kwargs):
+        skill = Path(command[command.index("--dir") + 1]) / "demo"
+        skill.mkdir()
+        (skill / "SKILL.md").symlink_to(secret)
+        return subprocess.CompletedProcess(command, 0)
+
+    with patch("pithy_cli.skill_sync.subprocess.run", side_effect=run):
+        result = _invoke_add("owner/repo", "demo", "--yes")
+
+    assert result.exit_code == 1
+    assert "symlink" in result.output
+    assert not _home(STORE + "/demo").exists()
+
+
+def test_add_yes_refuses_a_builtin_without_a_terminal(fake_gh):
+    fake_gh[0][:] = ["commit-message"]
+
+    result = _invoke_add("owner/repo", "commit-message", "--yes")
+
+    assert result.exit_code == 1
+    assert "built-in" in result.output
+    assert not _home(STORE + "/commit-message").exists()
+
+
+def test_add_yes_still_confirms_a_builtin_on_a_terminal(fake_gh):
+    fake_gh[0][:] = ["commit-message"]
+
+    declined = _invoke_add("owner/repo", "commit-message", "--yes", answer="n\n")
+    accepted = _invoke_add("owner/repo", "commit-message", "--yes", answer="y\n")
+
+    assert declined.exit_code == 0
+    assert accepted.exit_code == 0
+    assert status() == {"commit-message": ALL}
 
 
 def test_add_needs_gh():

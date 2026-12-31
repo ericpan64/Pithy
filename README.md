@@ -132,7 +132,8 @@ Group changes into Added, Changed, and Fixed. Skip internal refactors.
 
 Your skills live in one place, `~/.agents/skills/`, and every tool uses that copy.
 Codex and Antigravity read it directly. Claude Code doesn't, so Pithy adds a symlink
-for each skill in `~/.claude/skills/`.
+for each skill in `~/.claude/skills/`, or in `$CLAUDE_CONFIG_DIR/skills/` when
+`CLAUDE_CONFIG_DIR` is set.
 
 ```bash
 pithy skills sync                              # share every skill you have with every tool
@@ -141,8 +142,11 @@ pithy skills status                            # which tool can see which skill
 
 pithy skills add vercel-labs/agent-skills      # choose, review, and share a downloaded skill
 pithy skills new changelog -d "Release notes"  # create, share, and open in $EDITOR
-pithy skills edit changelog                    # one edit, updated everywhere
+pithy skills edit changelog                    # edit the shared copy; sync first if copies differ
 ```
+
+`edit` changes the copy already in the shared folder. If a tool still has a
+different copy, run `pithy skills sync` first.
 
 `sync` looks in each tool's own skill directories:
 
@@ -179,5 +183,5 @@ pithy skills run repo-overview src/app.py src/util.py
 
 Pithy makes one LLM call without tools and never executes anything in a skill.
 Skills that rely on agent features (`allowed-tools`, `hooks`, `context`,
-`` !`command` `` injection, `$ARGUMENTS`, bundled scripts or reference files) still
+`` !`command` `` injection, `$ARGUMENTS` or `$0`, bundled scripts or reference files) still
 run, with their text sent as is and a warning on stderr.

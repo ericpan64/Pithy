@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -326,6 +327,16 @@ def _review(skill_dir: Path, yes: bool) -> bool:
     typer.echo(f"Files: {_printable(', '.join(files))}")
     if (skills.BUILTIN_DIR / skill.name).is_dir():
         typer.echo("Replaces Pithy's built-in skill, which its own commands use.")
+        if yes:
+            if not _interactive():
+                typer.echo(
+                    "Error: replacing a built-in skill needs a terminal", err=True
+                )
+                raise typer.Exit(1)
+            if not typer.confirm(
+                f"Replace Pithy's built-in '{skill.name}' skill?", default=False
+            ):
+                return False
     while not yes:
         choice = typer.prompt("Add it to every tool? [y]es, [n]o, [v]iew", default="n")
         if choice.lower() in ("v", "view"):
@@ -346,9 +357,20 @@ def skills_new(
 ) -> None:
     """Create a skill, share it with every tool, and open it in your editor."""
     _run(skills.validate_name, name)
+    if (skills.BUILTIN_DIR / name).is_dir():
+        typer.echo(
+            f"Error: '{name}' is a built-in skill. "
+            f"Run 'pithy skills edit {name}' to customize it.",
+            err=True,
+        )
+        raise typer.Exit(1)
     _run(skill_sync.check_available, name, project)
     skill_md = _run(skills.new_skill, name, description, project=project)
-    _run(skill_sync.link, name, project)
+    try:
+        _run(skill_sync.link, name, project)
+    except typer.Exit:
+        shutil.rmtree(skill_md.parent)
+        raise
     console.print(f"📝 Created {skill_md}")
     _edit_and_validate(skill_md)
 
