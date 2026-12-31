@@ -114,12 +114,25 @@ def _tag_name(text: str, start: int) -> tuple[str, int] | None:
     return name, close + 1
 
 
+def _find_close(text: str, key: str, start: int) -> int:
+    """Index of `</key>` at or after start, matching case-insensitively."""
+    close = f"</{key}>"
+    size = len(close)
+    i = start
+    while True:
+        at = text.find("<", i)
+        if at < 0 or at + size > len(text):
+            return -1
+        if text[at : at + size].lower() == close:
+            return at
+        i = at + 1
+
+
 def _strip_tagged(text: str) -> str:
     """Remove injected tag pairs in one left-to-right pass."""
     out: list[str] = []
     i = 0
     exhausted: set[str] = set()
-    lowered = text.lower()
     while i < len(text):
         start = text.find("<", i)
         if start < 0:
@@ -137,14 +150,13 @@ def _strip_tagged(text: str) -> str:
             out.append(text[start:after])
             i = after
             continue
-        close = f"</{key}>"
-        close_at = lowered.find(close, after)
+        close_at = _find_close(text, key, after)
         if close_at < 0:
             exhausted.add(key)
             out.append(text[start:after])
             i = after
             continue
-        i = close_at + len(close)
+        i = close_at + len(f"</{key}>")
     return "".join(out)
 
 

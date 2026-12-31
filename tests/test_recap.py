@@ -6,6 +6,7 @@ Run with: pytest tests/test_recap.py -v
 
 import json
 import subprocess
+import time as time_module
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -174,11 +175,20 @@ def test_claude_skips_what_nobody_said(homes, record):
 
 def test_strip_tagged_keeps_unmatched_openers_and_drops_pairs():
     text = "keep <system-reminder>gone</system-reminder> me"
-    unmatched = "<system-reminder>" * 50
+    unmatched = "<system-reminder>" * 10_000
 
+    started = time_module.perf_counter()
     assert _strip_tagged(text) == "keep  me"
     assert _strip_tagged(unmatched) == unmatched
     assert _strip_tagged("<System-Reminder>x</system-reminder>") == ""
+    # Quadratic backtracking on this input takes seconds; a linear scan stays well under 1s
+    assert time_module.perf_counter() - started < 1
+
+
+def test_strip_tagged_keeps_text_after_unicode_that_expands_when_lowercased():
+    text = "İ keep <system-reminder>gone</system-reminder>tail"
+
+    assert _strip_tagged(text) == "İ keep tail"
 
 
 def test_claude_strips_injected_section_after_a_prompt(homes):
