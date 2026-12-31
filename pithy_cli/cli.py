@@ -13,6 +13,7 @@ from rich.table import Table
 
 from . import ai_commit, config, git, keys, skill_sync, skills
 from .llm import PROVIDERS
+from .recap import run_recap
 from .summarize import run_summarize
 
 app = typer.Typer()
@@ -44,17 +45,34 @@ def _run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 def summarize(
     path: str = typer.Argument(".", help="File or directory to summarize"),
     output: str | None = typer.Option(
-        None, "--output", "-o", help="Write to file (e.g. AGENTS.md)"
+        None, "--output", "-o", help="Write to file instead of stdout"
     ),
     exclude: list[str] = typer.Option(
         None, "--exclude", "-x", help="Glob patterns to exclude"
     ),
-    max_chars: int = typer.Option(
-        400_000, "--max-chars", help="Budget for file contents sent to the model"
+) -> None:
+    """Summarize what a project is for: its goals, audience, and direction."""
+    _run(run_summarize, path, output, exclude or [])
+
+
+@app.command()
+def recap(
+    date: str = typer.Option(
+        "today", "--date", "-d", help="today, yesterday, or YYYY-MM-DD"
+    ),
+    days: int = typer.Option(1, "--days", "-n", min=1, help="Days ending on --date"),
+    exclude: list[str] = typer.Option(
+        None, "--exclude", "-x", help="Projects or folders to leave out (globs)"
+    ),
+    output: str | None = typer.Option(
+        None, "--output", "-o", help="Write to file instead of stdout"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print what would be sent, without calling a model"
     ),
 ) -> None:
-    """Generate a markdown overview of a codebase."""
-    _run(run_summarize, path, output, exclude or [], max_chars)
+    """Recap what you did with Claude Code and Codex."""
+    _run(run_recap, date, days, exclude or [], output, dry_run)
 
 
 # AI Commit commands
