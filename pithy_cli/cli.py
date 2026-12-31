@@ -360,7 +360,8 @@ def skills_new(
     if (skills.BUILTIN_DIR / name).is_dir():
         typer.echo(
             f"Error: '{name}' is a built-in skill. "
-            f"Run 'pithy skills edit {name}' to customize it.",
+            f"Run 'pithy skills edit{' --project' if project else ''} {name}' "
+            "to customize it.",
             err=True,
         )
         raise typer.Exit(1)

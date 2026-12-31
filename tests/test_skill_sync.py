@@ -323,12 +323,16 @@ def test_new_is_shared_at_once(project):
     assert status(project) == {"demo": ALL}
 
 
-def test_new_refuses_a_builtin_name():
-    result = runner.invoke(app, ["skills", "new", "commit-message"])
+@pytest.mark.parametrize("project", [False, True])
+def test_new_refuses_a_builtin_name(project, git_repo):
+    flags = ["--project"] if project else []
+    result = runner.invoke(app, ["skills", "new", "commit-message", *flags])
+    edit = "pithy skills edit --project" if project else "pithy skills edit"
+    store = git_repo / STORE if project else _home(STORE)
 
     assert result.exit_code == 1
-    assert "pithy skills edit commit-message" in result.output
-    assert not _home(STORE + "/commit-message").exists()
+    assert f"{edit} commit-message" in result.output
+    assert not (store / "commit-message").exists()
 
 
 def test_new_rolls_back_when_linking_fails():
@@ -461,6 +465,18 @@ def test_add_yes_refuses_a_builtin_without_a_terminal(fake_gh):
     assert result.exit_code == 1
     assert "built-in" in result.output
     assert not _home(STORE + "/commit-message").exists()
+
+
+def test_add_all_yes_without_a_terminal_installs_nothing_if_a_builtin_is_present(
+    fake_gh,
+):
+    fake_gh[0][:] = ["demo", "repo-overview"]
+
+    result = _invoke_add("owner/repo", "--all", "--yes")
+
+    assert result.exit_code == 1
+    assert "built-in" in result.output
+    assert status() == {}
 
 
 def test_add_yes_still_confirms_a_builtin_on_a_terminal(fake_gh):

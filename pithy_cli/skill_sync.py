@@ -360,10 +360,10 @@ def download(
         for d in found:
             check_available(d.name, project)
             _reject_symlinks(d)
-        for d in found:
-            if review(d):
-                store.mkdir(parents=True, exist_ok=True)
-                shutil.move(d, store / d.name)
-                link(d.name, project)
-                added.append(store / d.name)
+        accepted = [d for d in found if review(d)]
+        for d in accepted:
+            store.mkdir(parents=True, exist_ok=True)
+            shutil.move(d, store / d.name)
+            link(d.name, project)
+            added.append(store / d.name)
     return added
