@@ -172,6 +172,22 @@ def test_claude_skips_what_nobody_said(homes, record):
     assert _said() == []
 
 
+def test_claude_strips_injected_section_after_a_prompt(homes):
+    human = {"origin": {"kind": "human"}}
+    _claude(
+        homes,
+        [
+            _user(
+                "Fix the login bug\n<environment_context>\ncwd: /w\n</environment_context>",
+                **human,
+            ),
+            _user("Also check auth\n# AGENTS.md instructions for /w", **human),
+        ],
+    )
+
+    assert _said() == [[("user", "Fix the login bug"), ("user", "Also check auth")]]
+
+
 def test_claude_slash_command_and_reminder(homes):
     human = {"origin": {"kind": "human"}}
     command = (
@@ -267,6 +283,22 @@ def test_codex_keeps_typed_text_and_final_answers(homes):
     assert read_sessions(START, END)[0].dirs == [Path("/w/api")]
 
 
+def test_codex_strips_injected_section_after_a_prompt(homes):
+    _codex(
+        homes,
+        [
+            _meta(),
+            _item(
+                "user",
+                "Add paging\n<environment_context>\ncwd: /w\n</environment_context>",
+            ),
+            _item("assistant", "Done"),
+        ],
+    )
+
+    assert _said() == [[("user", "Add paging"), ("agent", "Done")]]
+
+
 def test_codex_without_labels(homes):
     _codex(
         homes,
@@ -328,6 +360,8 @@ def test_project_root_of_worktrees(git_repo):
         ("clientco/", True),
         ("/w/clientco", True),
         ("/w/clientco/*", True),
+        ("clientco/*", True),
+        ("w/clientco/*", True),
         ("client", False),
         ("other", False),
     ],
@@ -380,6 +414,14 @@ def test_context_shortens_messages_to_fit(monkeypatch):
     assert context.count("[cut]") == 8  # every message is still represented
 
 
+def test_context_reserves_room_for_the_period_line(monkeypatch):
+    monkeypatch.setattr(recap, "MAX_CHARS", 5_000)
+
+    context, _ = build_context({"app": [_session(*["y" * 3_000] * 8)]}, reserved=40)
+
+    assert len(context) + 40 <= 5_000
+
+
 def test_context_too_large(monkeypatch):
     monkeypatch.setattr(recap, "MAX_CHARS", 1_000)
 
@@ -413,6 +455,16 @@ def test_recap_command(homes, client):
     assert "User: Rotate [REDACTED]\n\nAgent: Rotated" in prompt
     assert "# Project: /w/api\n\n## Codex session" in prompt
     assert client.resolve.call_args.args[0].value == "fast"
+
+
+def test_recap_redacts_project_names_on_stderr(homes, client):
+    _claude(homes, [_user("Fix it", cwd=f"/w/{FAKE_TOKEN}")])
+
+    result = runner.invoke(app, ["recap", "--date", "2026-03-04"])
+
+    assert result.exit_code == 0, result.output
+    assert FAKE_TOKEN not in result.stderr
+    assert "[REDACTED]" in result.stderr
 
 
 def test_recap_several_days(homes, client):

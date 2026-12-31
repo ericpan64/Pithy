@@ -136,9 +136,12 @@ pithy recap --dry-run             # print what would be sent, without calling a 
 pithy recap -x clientco -x "~/work/*"  # leave out projects or folders (repeatable)
 ```
 
-The model gets your prompts and the agent's last reply to each one, cut to 2,000
-characters or less. Tool calls and output, reasoning, subagents, and text the tools
-add themselves are left out. The session files are only read, never changed.
+The model gets the period, each project's root path, the tool name, the session
+start and end times, your prompts, and the agent's last reply to each one, cut to
+2,000 characters or less. Tool calls and output, reasoning, subagents, and text the
+tools add themselves are left out. The session files are only read, never changed.
+A relative exclude such as `clientco/*` matches that folder anywhere in the path.
+The 200,000-character cap covers the period line and the conversation text.
 
 This sends parts of your conversations to your model provider. To always leave some
 projects out, set `PITHY_RECAP_EXCLUDE` to a comma-separated list; `-x` adds to it.

@@ -16,6 +16,15 @@ INJECTED = re.compile(
     r"|# AGENTS\.md|\[Request interrupted)"
 )
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+TAGGED = re.compile(
+    r"<(command-[^\s>]*|local-command-[^\s>]*|task-notification|system-reminder|"
+    r"environment_context|user_instructions|user_action|turn_aborted|permissions)"
+    r"\b[^>]*>.*?</\1>",
+    re.DOTALL | re.IGNORECASE,
+)
+SECTION = re.compile(
+    r"(?ms)(?:^|\n)[ \t]*(?:# AGENTS\.md\b|\[Request interrupted\b).*\Z"
+)
 SLASH_COMMAND = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
 SLASH_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 IMAGE_TAG = re.compile(r"\s*</?image\b[^>]*>\s*")
@@ -84,6 +93,15 @@ def _claude_sessions(start: datetime, end: datetime) -> Iterator[Session]:
         yield session
 
 
+def _without_injected(text: str) -> str:
+    """Drop tool-injected sections and keep the surrounding user text."""
+    text = TAGGED.sub("", text)
+    text = SECTION.sub("", text).strip()
+    if not text or INJECTED.match(text):
+        return ""
+    return text
+
+
 def _claude_prompt(record: dict[str, Any]) -> str:
     """The text the user typed, or "" if the record is not from them."""
     if record["type"] == "attachment":
@@ -109,7 +127,7 @@ def _claude_prompt(record: dict[str, Any]) -> str:
     if kind == "human" and (command := SLASH_COMMAND.search(text)):
         args = SLASH_ARGS.search(text)
         return f"{command[1]} {args[1] if args else ''}"
-    return "" if INJECTED.match(text) else text
+    return _without_injected(text)
 
 
 def _codex_sessions(start: datetime, end: datetime) -> Iterator[Session]:
@@ -165,8 +183,8 @@ def _codex_prompt(payload: dict[str, Any]) -> str:
     kinds = metadata.get("content_item_kinds")
     if isinstance(kinds, list) and len(kinds) == len(blocks) and "unknown" not in kinds:
         blocks = [b for b, k in zip(blocks, kinds, strict=True) if k == "user.text"]
-    texts = [IMAGE_TAG.sub("", _text([block])) for block in blocks]
-    return "\n".join(t for t in texts if t and not INJECTED.match(t))
+    texts = [_without_injected(IMAGE_TAG.sub("", _text([block]))) for block in blocks]
+    return "\n".join(t for t in texts if t)
 
 
 def _changed_since(directory: Path, start: datetime) -> list[Path]:

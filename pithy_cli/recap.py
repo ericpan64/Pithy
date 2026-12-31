@@ -14,7 +14,7 @@ from .transcripts import Session, read_sessions
 
 EXCLUDE_VAR = "PITHY_RECAP_EXCLUDE"
 
-MAX_CHARS = 200_000  # everything sent
+MAX_CHARS = 200_000  # the user message, including the period line
 MAX_MESSAGE_CHARS = 2_000  # each message; lowered to fit a busy period in MAX_CHARS
 MIN_MESSAGE_CHARS = 250
 
@@ -69,8 +69,14 @@ def short(path: Path) -> str:
 
 
 def is_excluded(path: Path, patterns: list[str]) -> bool:
-    """Match globs against the whole path or any folder in it, ignoring case."""
-    names = [str(path).lower(), short(path).lower(), *(p.lower() for p in path.parts)]
+    """Match globs against the whole path, a path suffix, or any folder in it."""
+    raw = str(path)
+    shortened = short(path)
+    names = [raw, shortened, *path.parts]
+    for text in (raw, shortened):
+        parts = Path(text).parts
+        names.extend("/".join(parts[i:]) for i in range(len(parts)))
+    names = [name.lower() for name in names]
     return any(
         fnmatchcase(name, pattern.rstrip("/").lower())
         or fnmatchcase(name, f"{pattern.rstrip('/').lower()}/*")
@@ -103,9 +109,14 @@ def group_by_project(
     return projects, left_out
 
 
-def build_context(projects: dict[str, list[Session]]) -> tuple[str, bool]:
+def build_context(
+    projects: dict[str, list[Session]], reserved: int = 0
+) -> tuple[str, bool]:
     """
     All messages by project, each cut to a length that fits them in MAX_CHARS.
+
+    `reserved` is the length of text added around the context, such as the period
+    line, so the user message stays within MAX_CHARS.
 
     Text is redacted before it is cut, so a cut cannot leave part of a secret that
     no longer matches.
@@ -140,7 +151,7 @@ def build_context(projects: dict[str, list[Session]]) -> tuple[str, bool]:
             for heading, texts in blocks
             for part in (heading, *(_truncate(t, limit) for t in texts))
         )
-        if len(context) <= MAX_CHARS:
+        if len(context) + reserved <= MAX_CHARS:
             return context, redacted
         if limit <= MIN_MESSAGE_CHARS:
             raise ValueError(
@@ -177,13 +188,15 @@ def run_recap(
         typer.echo(f"No Claude Code or Codex sessions to recap for {period}", err=True)
         return
 
-    context, redacted = build_context(projects)
+    prefix = f"Period: {period}\n\n"
+    context, redacted = build_context(projects, reserved=len(prefix))
     if redacted:
         typer.echo("Redacted likely secrets", err=True)
-    prompt = f"Period: {period}\n\n{context}"
+    prompt = prefix + context
     count = sum(len(s) for s in projects.values())
+    names = ", ".join(redact(name)[0] for name in projects)
     typer.echo(
-        f"{count} session(s), {len(prompt):,} characters, in: {', '.join(projects)}",
+        f"{count} session(s), {len(prompt):,} characters, in: {names}",
         err=True,
     )
 
