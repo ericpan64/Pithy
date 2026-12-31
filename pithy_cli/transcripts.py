@@ -16,12 +16,16 @@ INJECTED = re.compile(
     r"|# AGENTS\.md|\[Request interrupted)"
 )
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
-TAGGED = re.compile(
-    r"<(command-[^\s>]*|local-command-[^\s>]*|task-notification|system-reminder|"
-    r"environment_context|user_instructions|user_action|turn_aborted|permissions)"
-    r"\b[^>]*>.*?</\1>",
-    re.DOTALL | re.IGNORECASE,
+TAG_NAMES = (
+    "task-notification",
+    "system-reminder",
+    "environment_context",
+    "user_instructions",
+    "user_action",
+    "turn_aborted",
+    "permissions",
 )
+TAG_PREFIXES = ("command-", "local-command-")
 SECTION = re.compile(
     r"(?ms)(?:^|\n)[ \t]*(?:# AGENTS\.md\b|\[Request interrupted\b).*\Z"
 )
@@ -93,9 +97,60 @@ def _claude_sessions(start: datetime, end: datetime) -> Iterator[Session]:
         yield session
 
 
+def _tag_name(text: str, start: int) -> tuple[str, int] | None:
+    """Return the injected tag name and the index after its opening '>', if any."""
+    if start >= len(text) or text[start] != "<":
+        return None
+    end = start + 1
+    while end < len(text) and text[end] not in " \t\r\n>":
+        end += 1
+    name = text[start + 1 : end]
+    lowered = name.lower()
+    if lowered not in TAG_NAMES and not lowered.startswith(TAG_PREFIXES):
+        return None
+    close = text.find(">", end)
+    if close < 0:
+        return None
+    return name, close + 1
+
+
+def _strip_tagged(text: str) -> str:
+    """Remove injected tag pairs in one left-to-right pass."""
+    out: list[str] = []
+    i = 0
+    exhausted: set[str] = set()
+    lowered = text.lower()
+    while i < len(text):
+        start = text.find("<", i)
+        if start < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:start])
+        opened = _tag_name(text, start)
+        if opened is None:
+            out.append("<")
+            i = start + 1
+            continue
+        name, after = opened
+        key = name.lower()
+        if key in exhausted:
+            out.append(text[start:after])
+            i = after
+            continue
+        close = f"</{key}>"
+        close_at = lowered.find(close, after)
+        if close_at < 0:
+            exhausted.add(key)
+            out.append(text[start:after])
+            i = after
+            continue
+        i = close_at + len(close)
+    return "".join(out)
+
+
 def _without_injected(text: str) -> str:
     """Drop tool-injected sections and keep the surrounding user text."""
-    text = TAGGED.sub("", text)
+    text = _strip_tagged(text)
     text = SECTION.sub("", text).strip()
     if not text or INJECTED.match(text):
         return ""

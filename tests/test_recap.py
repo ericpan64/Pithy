@@ -22,7 +22,7 @@ from pithy_cli.recap import (
     parse_date,
     project_root,
 )
-from pithy_cli.transcripts import Message, Session, read_sessions
+from pithy_cli.transcripts import Message, Session, _strip_tagged, read_sessions
 
 runner = CliRunner()
 
@@ -170,6 +170,15 @@ def test_claude_skips_what_nobody_said(homes, record):
     _claude(homes, [record])
 
     assert _said() == []
+
+
+def test_strip_tagged_keeps_unmatched_openers_and_drops_pairs():
+    text = "keep <system-reminder>gone</system-reminder> me"
+    unmatched = "<system-reminder>" * 50
+
+    assert _strip_tagged(text) == "keep  me"
+    assert _strip_tagged(unmatched) == unmatched
+    assert _strip_tagged("<System-Reminder>x</system-reminder>") == ""
 
 
 def test_claude_strips_injected_section_after_a_prompt(homes):
@@ -415,11 +424,13 @@ def test_context_shortens_messages_to_fit(monkeypatch):
 
 
 def test_context_reserves_room_for_the_period_line(monkeypatch):
-    monkeypatch.setattr(recap, "MAX_CHARS", 5_000)
+    projects = {"app": [_session(*["y" * 3_000] * 8)]}
+    full, _ = build_context(projects)
+    monkeypatch.setattr(recap, "MAX_CHARS", len(full))
 
-    context, _ = build_context({"app": [_session(*["y" * 3_000] * 8)]}, reserved=40)
+    context, _ = build_context(projects, reserved=40)
 
-    assert len(context) + 40 <= 5_000
+    assert len(context) + 40 <= len(full)
 
 
 def test_context_too_large(monkeypatch):
