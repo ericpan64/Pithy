@@ -31,6 +31,11 @@ def memory_keyring(monkeypatch, tmp_path) -> MemoryKeyring:
     # Never read or write the user's real config file
     monkeypatch.setenv("PITHY_CONFIG", str(tmp_path / "pithy-config.toml"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # Never read or write the user's real skill directories
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     for spec in PROVIDERS.values():
         monkeypatch.delenv(spec.env_var, raising=False)
     monkeypatch.delenv("PITHY_PROVIDER", raising=False)
