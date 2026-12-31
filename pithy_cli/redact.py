@@ -53,7 +53,7 @@ SECRET_TEXT = re.compile(
             r"(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\Z)",
             # AWS access key ids, and secret keys next to their usual name
             r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}",
-            r"(?i:secret_?access_?key)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+]{40}",
+            r"(?i:secret_?access_?key)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{40}",
             # GitHub, GitLab
             r"gh[pousr]_[A-Za-z0-9_.-]{36,}",
             r"github_pat_\w{22,}",
@@ -67,12 +67,12 @@ SECRET_TEXT = re.compile(
             r"xox[a-z]-[A-Za-z0-9-]{10,}",
             r"xapp-[A-Za-z0-9-]{10,}",
             r"hooks\.slack\.com/services/[A-Za-z0-9/]{20,}",
-            r"[sr]k_live_[A-Za-z0-9]{16,}",
+            r"[sr]k_(?:live|test)_[A-Za-z0-9]{16,}",
             r"AIza[\w-]{35}",
             r"npm_[A-Za-z0-9]{36}",
             r"pypi-[\w-]{50,}",
             # Passwords in URLs, but not ${VAR} or <placeholder>
-            r"://[^\s/:@]*:[^\s/@$<{]+@",
+            r"://[^\s/:@]*:(?!\$\{[^}]*\}|<[^>]*>)[^\s/@]+@",
         ]
     )
 )

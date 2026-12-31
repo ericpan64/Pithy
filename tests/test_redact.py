@@ -66,6 +66,10 @@ def test_ordinary_files(path):
     [
         "AKIA" + "FAKE" * 4,
         "aws_secret_access_key = " + "Fake/Fak+" * 4 + "Fake",
+        "aws_secret_access_key = " + "Fake/Fak+" * 4 + "Fa==",
+        "sk_" + "test_" + "f4ke" * 6,
+        "rk_" + "test_" + "f4ke" * 6,
+        "postgres://admin:" + "p$ss<word{@db.internal",
         '"SecretAccessKey": "' + "f4ke" * 10,
         "ghp_" + "f4ke" * 9,
         "github_" + "pat_" + "f4ke" * 10,
@@ -84,6 +88,7 @@ def test_redacts_secrets(secret):
 
     assert found
     assert REDACTED in text
+    assert secret not in text
     assert "f4ke" not in text and "FAKE" not in text and "ZmFrZQ" not in text
     assert text.startswith("before") and text.endswith("after")
 

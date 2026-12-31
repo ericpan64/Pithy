@@ -107,7 +107,8 @@ pithy summarize . -x "drafts/*"      # exclude globs (repeatable)
 
 The model gets the file list, recent commit subjects (whole repo only), and up to
 60,000 characters of file contents: READMEs first, then package manifests, other
-docs, and source. Files are tracked and untracked ones, minus anything gitignored.
+docs, and source; `*.lock`, `*.min.*`, and `package-lock.json` are skipped. Files
+are tracked and untracked ones, minus anything gitignored.
 
 Likely secrets are kept back, with a note on stderr naming the files:
 
@@ -118,7 +119,8 @@ Likely secrets are kept back, with a note on stderr naming the files:
 - Symlinks are not followed.
 
 This is a best-effort filter for common names and formats, so it will miss some
-secrets. Use `-x` or `.gitignore` for anything else that must stay private.
+secrets. Use `-x` for anything else that must stay private; `.gitignore` only
+excludes untracked files.
 
 ### Skills
 

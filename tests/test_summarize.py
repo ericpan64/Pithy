@@ -114,6 +114,17 @@ def test_list_files_withholds_symlinks(project, tmp_path):
     assert not {"a.txt", "b.txt", "c.txt"} & set(_rel(root, files))
 
 
+def test_list_files_withholds_dangling_and_directory_symlinks(project, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (project / "missing.txt").symlink_to(project / "no-such-file")
+    (project / "linked-dir").symlink_to(tmp_path / "elsewhere")
+
+    root, files, withheld = list_files(project, [])
+
+    assert {"missing.txt", "linked-dir"} <= set(_rel(root, withheld))
+    assert not {"missing.txt", "linked-dir"} & set(_rel(root, files))
+
+
 def test_list_files_withholds_file_behind_symlinked_directory(project, tmp_path):
     # Git still lists src/app.py as tracked after src is swapped for a symlink
     (project / "src").rename(tmp_path / "elsewhere")
@@ -299,6 +310,18 @@ def test_cli_summarize_explicit_secret_file_is_still_withheld(project, client):
 
     assert result.exit_code == 1
     assert "Withheld" in result.stderr and "No files to summarize" in result.stderr
+    client.complete.assert_not_called()
+
+
+def test_cli_summarize_symlink_target_is_not_followed(project, client, tmp_path):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "secret.txt").write_text("outside goal\n")
+    (project / "linked").symlink_to(tmp_path / "outside")
+
+    result = runner.invoke(app, ["summarize", "linked"])
+
+    assert result.exit_code == 1
+    assert "Symlinks are not followed" in result.output
     client.complete.assert_not_called()
 
 

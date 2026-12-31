@@ -59,11 +59,13 @@ def list_files(
     withheld = []
     for rel in sorted(set(filter(None, output.split("\0")))):
         path = root / rel
-        if any(_excluded(rel, pat) for pat in patterns) or not path.is_file():
+        if any(_excluded(rel, pat) for pat in patterns):
             continue
-        if is_secret_file(PurePath(rel)) or path.resolve() != path:
+        # Classify symlinks first: is_file() follows them, so a dangling link or a
+        # link to a directory would otherwise be skipped with no report.
+        if path.is_symlink() or is_secret_file(PurePath(rel)) or path.resolve() != path:
             withheld.append(path)
-        else:
+        elif path.is_file():
             files.append(path)
 
     base = target if target.is_dir() else root
@@ -160,7 +162,10 @@ def run_summarize(
     excludes: list[str] | None = None,
 ) -> None:
     """Write a short markdown summary of target's goals to stdout or a file."""
-    src_path = Path(target).resolve()
+    given = Path(target)
+    if given.is_symlink():
+        raise ValueError(f"Symlinks are not followed: {target}")
+    src_path = given.resolve()
     if not src_path.exists():
         raise ValueError(f"Path not found: {src_path}")
 
